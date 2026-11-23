@@ -9,7 +9,7 @@ const root = path.join(__dirname, '..');
 const manifest = require('../manifest.json');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function rendererHarness(handler = async method => method === 'mode' ? {autoSave:false} : null) {
+async function rendererHarness(handler = async method => method === 'mode' ? {autoSave:false} : null, bridge) {
   const {unwrapResult,STATUS_LABELS}=await import('../renderer/receipt-state.mjs');
   const {SETTINGS_CSS}=await import('../renderer/settings-ui.mjs');
   const {createMemoryAccess}=await import('../renderer/memory-editor.mjs');
@@ -25,7 +25,8 @@ async function rendererHarness(handler = async method => method === 'mode' ? {au
     useEffect(fn,next){const i=cursor++;const previous=deps.get(i);if(!previous||next.some((v,n)=>v!==previous[n])){deps.set(i,next);effects.push(()=>{cleanups.get(i)?.();cleanups.set(i,fn());});}},
   };
   const sandbox={module:{exports:{}},React,unwrapResult,STATUS_LABELS,SETTINGS_CSS,MEMORY_CSS,THEME_CSS,createMemoryAccess,makeOutdatedCard,makeOutdatedEntry,createReminderEditor,OUTDATED_CSS,
-    runNativeJob:async()=>{throw new Error('No native job expected in UI-only tests');},
+    piDesktop:bridge,
+    runNativeJob:bridge ? (await import('../renderer/native-memory.mjs')).runNativeJob : async()=>{throw new Error('No native job expected in UI-only tests');},
     console,
     setInterval(fn,ms){const timer={fn,ms,unref(){}};intervals.add(timer);return timer;},
     clearInterval(timer){intervals.delete(timer);},
@@ -68,6 +69,58 @@ test('renderer loads only new cards, polls no write on load, disposes registrati
   assert.equal(r.calls.some(x=>['review','report'].includes(x.method)),false);
   assert.equal(r.intervals.size,1);await [...r.intervals][0].fn();await tick();
   assert.equal(r.calls.at(-1).method,'next');r.cleanup();assert.equal(r.intervals.size,0);assert.equal(r.disposed(),7);
+});
+test('poll and shared memory queue recover from a hung read or session job', async t => {
+  for (const operation of ['read', 'session']) await t.test(operation, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+    let release;
+    const hung = new Promise(resolve => { release = resolve; });
+    const success = data => ({ ok: true, data });
+    const session = id => success({ session: { id, projectPath: 'D:/a' } });
+    const invoked = [];
+    const bridge = {
+      channels: { invoke: { sessionGet: 'session', projectGroupList: 'groups', projectGroupMemoryGet: 'memory' } },
+      invoke(channel, input) {
+        invoked.push([channel, input?.id]);
+        if (channel === 'session') return input.id === 'hung' ? hung : session(input.id);
+        if (channel === 'groups') return success({ groups: [{ id: 'group', roots: [{ path: 'D:/a' }] }] });
+        return success({ memory: { content: '', entries: [] } });
+      },
+    };
+    const jobs = [
+      { id: 'first', operation, sessionId: 'hung', projectPath: 'D:/a', expiresAt: 1100 },
+      { id: 'following', operation: 'read', sessionId: 'healthy', projectPath: 'D:/a', expiresAt: 1300 },
+    ];
+    const reports = [];
+    const r = await rendererHarness(async (method, args) => {
+      if (method === 'next') return jobs.shift();
+      assert.equal(method, 'report');
+      reports.push([args.id, args.result.status, args.result.errorCode]);
+      return { accepted: args.id !== 'first' }; // 主进程可能已删除超时作业。
+    }, bridge);
+    try {
+      const poll = [...r.intervals][0].fn;
+      poll();
+      await tick();
+      assert.deepEqual(invoked, [['session', 'hung']]);
+      t.mock.timers.tick(99);
+      poll();
+      await tick();
+      assert.equal(reports.length, 0);
+      assert.equal(r.calls.filter(x => x.method === 'next').length, 1);
+
+      t.mock.timers.tick(1);
+      await tick();
+      assert.deepEqual(reports, [['first', 'failed', 'EXPIRED_OR_UNLOADED'], ['following', 'read', undefined]]);
+      assert.deepEqual(invoked, [['session', 'hung'], ['session', 'healthy'], ['groups', undefined], ['memory', undefined]]);
+
+      t.mock.timers.setTime(1000); // 即使墙钟回拨，迟到的成功响应也不能继续作业。
+      release(session('hung'));
+      await tick();
+      assert.equal(invoked.length, 4);
+      assert.equal(reports.length, 2);
+    } finally { r.cleanup(); }
+  });
 });
 test('manual card shows exact content, not success; approve changes only after reply',async()=>{
   const r=await rendererHarness(async(method,args)=>{

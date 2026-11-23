@@ -1,9 +1,12 @@
-# 知栈 · KnowStack 0.6.3
+# 知栈 · KnowStack 0.8.1
 
 把仓库地址、长期约束、稳定决策和可定位的会话索引保存到 **PI-Desktop 原生项目记忆**，支持按原 ID 修改及可关闭的模型自主删除。只用一套原生存储，不调用 Jev。
 
-> **0.6.3 知栈主题跟随：** 设置、记忆条目、按钮和提醒卡片跟随宿主 `--ds-*`；独立侧栏应用官方外观CSS，兼容浅深色与实时切换，保留默认色。不改记忆读写、模型或宿主源码。验证见 `docs/verification-0.6.3.md`。
+> **0.8.0 自适应领作业与计时日志落盘：** Renderer 领到作业后立即续领，不再等满 300ms 定频间隔；读类作业改用 5 秒独立超时，写入类保持 30 秒。作业计时拆成「排队」与「执行」两段，并新增轮询空转计数——此前把两者相加，既掩盖轮询间隔，也让「从未被领取」和「领取了但没回报」显示为相同记录。计时日志持久化到工作区内单一文件 `.knowstack/timings.jsonl`（上限 2000 行，未打开工作区时静默降级为仅内存），为此新增仅限该文件的 `fs.read` / `fs.write`。验证见 `docs/verification-0.8.0.md`。
+> **0.8.1 回执容量、冲突重提与只读恢复：** 回执达到上限时先回收已结束的回执，不再把第 201 次提案一并拒掉；同轮 `STALE_BASIS` / `CONCURRENT_CHANGE` 后重新读取，可用新快照重提同一候选（结果不明仍禁止重试）；只读作业超时后立即释放串行队列，后续读取不再被拖住。计时日志修复启动覆盖与卸载漏刷，统计不再把同一条作业计两次。验证见 `docs/verification-0.8.1.md`。
+> **0.7.0 调用耗时统计：** 侧栏新增「调用耗时统计」折叠面板，记录每次宿主记忆桥调用的耗时与失败，以及每次作业从主进程入队到结果返回的排队等待（含 300ms 轮询间隔）。只存通道名、耗时和安全错误码，不含任何记忆正文、项目路径或宿主私有消息；计时在记录后从工具回执中剥离，不外泄给模型。不新增权限。验证见 `docs/verification-0.7.0.md`。
 
+> **0.6.3 知栈主题跟随：** 设置、记忆条目、按钮和提醒卡片跟随宿主 `--ds-*`；独立侧栏应用官方外观CSS，兼容浅深色与实时切换，保留默认色。不改记忆读写、模型或宿主源码。验证见 `docs/verification-0.6.3.md`。
 > **0.6.2 设置与侧栏修复：** 修复设置列表向下滚动回跳、自动保存未知状态误报关闭；侧栏显示项目名称，移除指定冗余文案，刷新和添加改为图标。只做对应最小修改，不新增权限；验证见 `docs/verification-0.6.2.md`。
 
 > **0.6.1 跨项目切换修复：** 已打开记忆侧栏时，改由官方会话事件立即触发复核，不再等待下一轮1.5秒轮询；旧请求不会覆盖新项目，草稿及保存检查保留，不新增权限。复现、测速与边界见 `docs/verification-switching-0.6.1.md`。
@@ -26,7 +29,7 @@
 
 ## 开始使用
 
-1. 加载当前项目根目录，或安装 `dist/local.project-memory-api-probe-0.6.3.piplug`。
+ 1. 加载当前项目根目录，或安装 `dist/local.project-memory-api-probe-0.8.0.piplug`。
 2. 授予清单中的权限；升级后的新权限不能仅靠热重载自动获得。
 3. 开始一个 Agent 会话，或重启已有会话的 Agent，使新的扩展指引生效。工具目录也可能需要下一轮消息刷新。
 4. 每轮开始读取最新原生记忆并复用长期事实。收尾有真正新知识才重新读取、去重保存；同主题事实改变用 `update_memory` 保持原 ID。明确失效且模型删除开启时用 `delete_memory`，关闭时只生成用户检查提醒。
@@ -173,6 +176,8 @@
 | `renderer/view-client.mjs` | 当前会话、草稿隔离及设置双开关同步 |
 | `renderer/host-call.mjs` | 固定通道安全错误归因、只读有限恢复，写入不重试 |
 | `renderer/panel-context.mjs` | 旧编辑器与提醒的窗口身份适配 |
+| `renderer/ipc-stats.mjs` | 调用耗时统计：内容无关的环形缓冲与聚合，仅存通道名和耗时；供侧栏「调用耗时统计」折叠面板使用 |
+| `timing-log.js` | 计时日志落盘：内容无关的形状校验、2000 行上限、15 秒或卸载时写入 `.knowstack/timings.jsonl`；写入不可用时静默降级 |
 | `knowstack-extension.js` | Agent 收尾指引和已验证的保存回执 |
 
 `project-knowledge-source/` 及 `legacy-probe-main.js`、`memory-jobs.js`、`renderer/probe.mjs`、`renderer/memory-test.mjs` 为保留的参考／诊断代码，**不由当前 manifest 加载**。旧诊断测试固定使用 `tests/probe-manifest.json`。历史说明见 [0.1.x 归档](docs/legacy-probe.md)，不会自动迁移或删除旧 `.workflow/` 文件。
@@ -205,7 +210,7 @@ node tests/switching-cdp.cjs
 node tests/theme-cdp.cjs
 ```
 
-然后使用 PI-Desktop 的 `PluginCheck(directory=".")` 与 `PluginPack(directory=".")`，生成 `dist/local.project-memory-api-probe-0.6.3.piplug`。不要手工压缩安装包。CDP 脚本需要本机 Chrome，可通过 `CHROME_PATH` 指定可执行文件；只操作模拟数据。运行前设置 `PI_SCRATCH_DIR`、`TMP`、`TEMP`、`TMPDIR` 到本会话 scratch，设置 `KNOWSTACK_SCREENSHOT_DIR` 控制截图位置。`theme-cdp.cjs` 验证知栈青叶/浮影主题、默认回退及实时切换；`switching-cdp.cjs` 验证跨项目往返；`settings-cdp.cjs` 验证双开关、设置入口与滚动保持，`docked-cdp.cjs` 验证正式侧栏组件、图标操作、明暗主题和窄栏；其余浏览器脚本验证原删除确认/提醒流程。
+然后使用 PI-Desktop 的 `PluginCheck(directory=".")` 与 `PluginPack(directory=".")`，生成 `dist/local.project-memory-api-probe-0.8.0.piplug`。不要手工压缩安装包。CDP 脚本需要本机 Chrome，可通过 `CHROME_PATH` 指定可执行文件；只操作模拟数据。运行前设置 `PI_SCRATCH_DIR`、`TMP`、`TEMP`、`TMPDIR` 到本会话 scratch，设置 `KNOWSTACK_SCREENSHOT_DIR` 控制截图位置。`theme-cdp.cjs` 验证知栈青叶/浮影主题、默认回退及实时切换；`switching-cdp.cjs` 验证跨项目往返；`settings-cdp.cjs` 验证双开关、设置入口与滚动保持，`docked-cdp.cjs` 验证正式侧栏组件、图标操作、明暗主题和窄栏；其余浏览器脚本验证原删除确认/提醒流程。
 
 0.3.0 的新增功能已用 Node 回归和真实 Chrome DOM（模拟项目数据）检查，涵盖自动同步、失败保护、设置入口、键盘操作、窄屏及长列表；未以真实项目的新增／删除验证本版，也未重新做真实记忆写入验收。复现步骤与证据见 [0.3.0 验证说明](docs/verification-0.3.0.md)。
 

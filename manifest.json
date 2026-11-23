@@ -2,26 +2,30 @@
   "schemaVersion": 1,
   "id": "local.project-memory-api-probe",
   "name": "KnowStack",
-  "version": "0.6.3",
+  "version": "0.8.1",
   "description": "Native long-term project memory: durable facts, repository and conversation indexes, evidenced updates and opt-in autonomous deletion.",
   "author": "KnowStack",
   "main": "main.js",
   "renderer": "renderer/knowstack.mjs",
-  "permissions": ["agent.tool.register", "agent.extension", "renderer.extension", "ui.view"],
+  "permissions": ["agent.tool.register", "agent.extension", "renderer.extension", "ui.view", "fs.read", "fs.write"],
   "rendererActions": ["plugin.call"],
-  "rendererCallMethods": ["connect", "next", "report", "mode", "review", "projects", "outdated", "authorize"],
+  "rendererCallMethods": ["connect", "next", "report", "mode", "review", "projects", "outdated", "authorize", "stats"],
   "activationEvents": ["onStartup"],
   "engines": { "piDesktop": ">=0.20.1" },
+  "fs": {
+    "read": { "root": "workspace", "scope": [".knowstack/timings.jsonl"] },
+    "write": { "root": "workspace", "scope": [".knowstack/timings.jsonl"] }
+  },
   "i18n": {
     "en": {
       "name": "KnowStack",
       "description": "Reusable project facts and knowledge indexes in native memory, with always-available updates and opt-in autonomous deletion.",
-      "safetyNotes": "Auto-save defaults ON; model deletion defaults OFF and is independently controlled per project. Evidence-based updates are always available. Uses the native store only, fixed trusted Renderer channels, snapshot checks and read-back. No network, database access, host edits or elevated session permissions. Whole-list native saves are not atomic across other windows. The docked view uses the ordinary ui.view permission and requires a normal reload/grant on first upgrade."
+      "safetyNotes": "Auto-save defaults ON; model deletion defaults OFF and is independently controlled per project. Evidence-based updates are always available. Uses the native store only, fixed trusted Renderer channels, snapshot checks and read-back. No network, database access, host edits or elevated session permissions. Whole-list native saves are not atomic across other windows. The docked view uses the ordinary ui.view permission and requires a normal reload/grant on first upgrade. Timing diagnostics persist to one file inside the current workspace (.knowstack/timings.jsonl) under the narrow manifest.fs declaration; they hold only channel names, durations and safe error codes, never memory content, project paths or session IDs, and persistence degrades silently when no workspace is open."
     },
     "zh-CN": {
       "name": "知栈 · KnowStack",
       "description": "原生长期项目记忆：仓库与约束、稳定决策、会话索引；支持按 ID 修改和可关闭的模型自主删除。",
-      "safetyNotes": "自动保存默认开启，模型自主删除默认关闭，可按项目控制；有证据的原条目修改始终可用。只用原生记忆与固定 Renderer 通道，不联网、不读写数据库、不改宿主、不申请更广会话权限。写入先比对快照、后回读，但宿主整表保存不能保证跨窗口原子性。内嵌侧栏声明普通 ui.view 权限，首次升级需正常 reload 并由宿主确认，不绕过授权。"
+      "safetyNotes": "自动保存默认开启，模型自主删除默认关闭，可按项目控制；有证据的原条目修改始终可用。只用原生记忆与固定 Renderer 通道，不联网、不读写数据库、不改宿主、不申请更广会话权限。写入先比对快照、后回读，但宿主整表保存不能保证跨窗口原子性。内嵌侧栏声明普通 ui.view 权限，首次升级需正常 reload 并由宿主确认，不绕过授权。调用耗时诊断在当前工作区内写入单一文件 .knowstack/timings.jsonl，由 manifest.fs 窄范围声明；只含通道名、耗时与安全错误码，不含记忆正文、项目路径或会话 ID。未打开工作区时静默降级，不影响记忆读写。"
     }
   },
   "contributes": {

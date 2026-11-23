@@ -62,15 +62,21 @@ async function rig(t, options = {}) {
     advance:ms=>{clock+=ms;}, writes:()=>calls.filter(c=>c.key.endsWith('Save'))};
 }
 
-test('0.6.3 manifest declares formal docked view and minimal permissions',()=>{
-  assert.equal(manifest.version,'0.6.3'); assert.equal(manifest.main,'main.js');
+test('0.8.1 manifest declares formal docked view, stats channel and the narrow log scope',()=>{
+  assert.equal(manifest.version,'0.8.1'); assert.equal(manifest.main,'main.js');
   assert.deepEqual(manifest.contributes.agentTools.map(t=>t.name),['read_memory','remember','report_outdated_memory','update_memory','delete_memory']);
   assert.ok(manifest.permissions.includes('ui.view'));assert.equal(manifest.contributes.views[0].entry,'renderer/memory-view.html');
-  assert.ok(!manifest.permissions.some(p=>/^fs\.|net\.|desktop\./.test(p)));
+  // The only widened permissions are the two needed to persist the timing log, and both are scoped
+  // to one workspace file — never the whole tree, and never the host's own data directory.
+  assert.deepEqual(manifest.permissions.filter(p=>/^fs\./.test(p)).sort(),['fs.read','fs.write']);
+  assert.equal(manifest.fs.read.root,'workspace');assert.deepEqual(manifest.fs.read.scope,['.knowstack/timings.jsonl']);
+  assert.deepEqual(manifest.fs.write.scope,['.knowstack/timings.jsonl']);
+  assert.ok(!manifest.permissions.some(p=>/^net\.|^desktop\./.test(p)));
   assert.deepEqual(manifest.contributes.agentExtensions,['knowstack-extension.js']);
   assert.equal(manifest.contributes.settings.find(x=>x.key==='autoSave').default,true);
   assert.equal(manifest.contributes.settings.some(x=>x.key==='projectModes'),false);
   assert.ok(manifest.rendererCallMethods.includes('projects'));
+  assert.ok(manifest.rendererCallMethods.includes('stats'),'timing diagnostics channel not declared');
   assert.ok(!manifest.permissions.some(p => /^session\./.test(p)));
 });
 test('stable IDs, concise validation, no credential or unknown-field acceptance',()=>{
@@ -137,6 +143,37 @@ test('concurrent additions after model read invalidate the basis',async t=>{
   const r=await rig(t);const b=await r.read();r.stores.get('ga').push({id:'external',title:'外部变更',content:'另一会话的新内容。'});
   const result=await r.remember(b);assert.equal(result.errorCode,'STALE_BASIS');assert.equal(r.writes().length,0);
 });
+test('a fresh same-target read can re-propose a definite append conflict without replaying a save', async t => {
+  const r = await rig(t);
+  const older = await r.read();
+  const basis = await r.read();
+  const external = { id: 'external', title: '外部变更', content: '必须保留另一会话的记忆。' };
+  r.stores.get('ga').push(external);
+  const failed = await r.remember(basis);
+  assert.equal(failed.errorCode, 'STALE_BASIS');
+  assert.deepEqual(await r.remember(basis), failed);
+  assert.deepEqual(await r.remember(older), failed);
+  assert.equal(r.writes().length, 0);
+  const fresh = await r.read();
+  const saved = await r.remember(fresh);
+  assert.equal(saved.status, 'saved');
+  assert.notEqual(saved.batchId, failed.batchId);
+  assert.deepEqual(await r.review(failed, 'get'), failed);
+  assert.deepEqual(await r.remember(await r.read()), saved);
+  assert.equal(r.writes().length, 1);
+  assert.deepEqual(r.stores.get('ga').slice(0, 2), [old, external]);
+});
+test('a fresh snapshot after a manual approval conflict still requires approval', async t => {
+  const r = await rig(t, { autoSave: false });
+  const first = await r.remember(await r.read());
+  r.stores.get('ga').push({ id: 'external', title: '新规则', content: '第一份提案的快照已失效。' });
+  assert.equal((await r.review(first)).errorCode, 'STALE_BASIS');
+  const next = await r.remember(await r.read());
+  assert.equal(next.status, 'awaiting_review');
+  assert.notEqual(next.batchId, first.batchId);
+  assert.equal(r.writes().length, 0);
+  assert.equal((await r.review(next)).status, 'saved');
+});
 test('changes immediately before saving stop the whole-list write',async t=>{
   let enabled=false;let reads=0;
   const r=await rig(t,{hook:({key,stores})=>{if(enabled&&key==='projectGroupMemoryGet'&&++reads===2)stores.get('ga').push({id:'external',title:'并发变更',content:'不能覆盖。'});}});
@@ -152,6 +189,22 @@ test('manual rejection and ignored cards never save',async t=>{
   const r=await rig(t,{autoSave:false});const batch=await r.remember(await r.read());
   const result=await r.review(batch,'reject');assert.equal(result.status,'rejected');
   await r.review(batch,'approve');assert.equal(r.writes().length,0);
+});
+test('receipt capacity reclaims a settled record without evicting an approval in progress', async t => {
+  const r = await rig(t, { autoSave: false });
+  const basis = await r.read();
+  const held = await r.remember(basis);
+  const items = i => [{ title: `候选${i}`, content: `这是唯一模拟条目${i}。` }];
+  for (let i = 0; i < 199; i++) {
+    const receipt = await r.remember(basis, items(i));
+    assert.equal((await r.review(receipt, 'reject')).status, 'rejected');
+  }
+  assert.equal(r.service._records.size, 200);
+  const next = await r.remember(basis, items(199));
+  assert.equal(next.status, 'awaiting_review');
+  assert.equal((await r.review(held, 'get')).status, 'awaiting_review');
+  assert.equal(r.service._records.size, 200);
+  assert.equal(r.writes().length, 0);
 });
 test('approval is session-isolated, expires, and cannot duplicate on double-click',async t=>{
   const r=await rig(t,{autoSave:false});const b=await r.remember(await r.read());
@@ -190,6 +243,7 @@ test('same request while saving does not enqueue a second write',async t=>{
 test('lost save response is unverified, never cleaned up, and blocks further writes',async t=>{
   const r=await rig(t,{loseSaveResponse:true});const result=await r.remember(await r.read());
   assert.equal(result.status,'unverified');assert.equal(r.writes().length,1);assert.equal(r.stores.get('ga').length,2);
+  assert.deepEqual(await r.remember(await r.read()), result);
   const next=await r.remember(await r.read(),[{title:'另一规则',content:'不能在结果不确定时继续写。'}]);
   assert.equal(next.errorCode,'PREVIOUS_WRITE_UNVERIFIED');assert.equal(r.writes().length,1);
 });

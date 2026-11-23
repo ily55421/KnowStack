@@ -39,3 +39,79 @@ test('host default INTERNAL remains distinguishable without copying its message'
   const {callHost}=await mod;
   await assert.rejects(callHost({channels:{invoke:{projectGroupMemoryGet:'get'}},invoke:async()=>({ok:false,error:{code:'INTERNAL',message:'PRIVATE HOST MESSAGE'}})},'projectGroupMemoryGet',{}),error=>error.code==='HOST_INTERNAL'&&error.step==='projectGroupMemoryGet'&&!error.message.includes('PRIVATE'));
 });
+
+const flush = () => new Promise(resolve => setImmediate(resolve));
+
+test('native read jobs cap unresolved IPC and recover a slot only when it settles', async t => {
+  const { runNativeJob } = await native;
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const calls = [];
+  const bridge = {
+    channels: { invoke: { sessionGet: 'session' } },
+    invoke(channel, { id }) {
+      return new Promise(resolve => { calls.push({ id, resolve }); });
+    },
+  };
+  const run = (sessionId, expiresAt = Date.now() + 100) => runNativeJob(bridge, { operation: 'session', sessionId, expiresAt });
+  const success = id => ({ ok: true, data: { session: { id, projectPath: 'D:/a' } } });
+  assert.equal((await run('expired', Date.now())).errorCode, 'EXPIRED_OR_UNLOADED');
+  assert.equal(calls.length, 0);
+  for (const id of ['first', 'second']) {
+    const job = run(id);
+    t.mock.timers.tick(100);
+    assert.equal((await job).errorCode, 'EXPIRED_OR_UNLOADED');
+  }
+  let refused;
+  void run('blocked').then(result => { refused = result; });
+  await flush();
+  assert.equal(refused?.errorCode, 'HOST_BUSY');
+  assert.deepEqual(calls.map(x => x.id), ['first', 'second']);
+
+  calls[0].resolve(success('first'));
+  await flush();
+  const healthy = run('healthy');
+  assert.deepEqual(calls.map(x => x.id), ['first', 'second', 'healthy']);
+  calls[2].resolve(success('healthy'));
+  assert.equal((await healthy).status, 'session');
+  calls[1].resolve(success('second'));
+  await flush();
+});
+
+test('an in-flight native write keeps the shared queue until the save settles', async t => {
+  const { runNativeJob, snapshot } = await native;
+  const { createMemoryAccess } = await import('../renderer/memory-editor.mjs');
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const memory = { content: '', entries: [] };
+  const calls = [];
+  let releaseSave;
+  const save = new Promise(resolve => { releaseSave = resolve; });
+  const bridge = {
+    channels: { invoke: { sessionGet: 'session', projectGroupList: 'groups', projectGroupMemoryGet: 'get', projectGroupMemorySave: 'save' } },
+    invoke(channel, input) {
+      calls.push(channel);
+      if (channel === 'save') return save;
+      const data = channel === 'session' ? { session: { id: input.id, projectPath: 'D:/a' } }
+        : channel === 'groups' ? { groups: [{ id: 'group', roots: [{ path: 'D:/a' }] }] } : { memory };
+      return { ok: true, data };
+    },
+  };
+  const access = createMemoryAccess(bridge);
+  const write = access.run(() => runNativeJob(bridge, {
+    operation: 'append', sessionId: 'a', projectPath: 'D:/a', expiresAt: 1100,
+    stamp: snapshot({ memory }).stamp, items: [{ id: `knowstack-${'a'.repeat(32)}`, title: '标题', content: '正文' }],
+  }));
+  const following = access.run(() => runNativeJob(bridge, { operation: 'session', sessionId: 'b', expiresAt: 1300 }));
+  await flush();
+  const beforeSave = ['session', 'groups', 'get', 'session', 'groups', 'get', 'save'];
+  assert.deepEqual(calls, beforeSave);
+  t.mock.timers.tick(100);
+  await flush();
+  assert.deepEqual(calls, beforeSave); // 不能因超时释放队列或重试保存。
+
+  releaseSave({ ok: true, data: {} });
+  const result = await write;
+  assert.equal(result.status, 'unverified');
+  assert.equal(result.errorCode, 'EXPIRED_OR_UNLOADED');
+  assert.equal((await following).status, 'session');
+  assert.deepEqual(calls, [...beforeSave, 'session']); // 晚到的保存响应不会触发回读。
+});

@@ -1,4 +1,5 @@
 import { callHost } from './host-call.mjs';
+import { createIpcStats } from './ipc-stats.mjs';
 // Fixed native-memory bridge. Whole-list writes are guarded and read back.
 export const normalizePath = value => {
   if (typeof value !== 'string') return '';
@@ -45,12 +46,58 @@ export function filterNovel(entries, candidates) {
   return { accepted, skipped };
 }
 
+// 只读作业每次只等待一个 IPC。保留两个位置，让一次挂起不阻止后续读取，
+// 同时限制永久挂起的调用数；超时不代表宿主 IPC 已取消。
+const MAX_PENDING_READ_JOBS = 2;
+const pendingReadJobs = new WeakMap();
+
 export async function runNativeJob(bridge, job, options = {}) {
+  const stats = createIpcStats({ limit: 200 });
+  const finish = result => ({ ...result, timings: stats.snapshot() });
+  // 可能写入的作业必须等待原流程退出，不能提前释放串行队列。
+  if (job?.operation !== 'session' && job?.operation !== 'read') {
+    return finish(await runNativeJobTimed(bridge, job, options, stats));
+  }
+
+  const failed = errorCode => ({ status: 'failed', saved: [], skipped: [], errorCode });
+  if (!Number.isFinite(job.expiresAt)) return finish(failed('INVALID_JOB'));
+  const remaining = job.expiresAt - Date.now();
+  if (remaining <= 0) return finish(failed('EXPIRED_OR_UNLOADED'));
+
+  // 无 invoke 的 bridge 不占 IPC 位置，交给原有校验产生错误。
+  const tracked = typeof bridge?.invoke === 'function';
+  if (tracked) {
+    const pending = pendingReadJobs.get(bridge) ?? 0;
+    if (pending >= MAX_PENDING_READ_JOBS) return finish(failed('HOST_BUSY'));
+    pendingReadJobs.set(bridge, pending + 1);
+  }
+  let timer;
+  let expired = false;
+  const deadline = new Promise(resolve => {
+    timer = setTimeout(() => {
+      expired = true;
+      resolve(failed('EXPIRED_OR_UNLOADED'));
+    }, remaining);
+  });
+  const inner = runNativeJobTimed(bridge, job, options, stats, () => expired).finally(() => {
+    if (!tracked) return;
+    const pending = pendingReadJobs.get(bridge);
+    if (pending === 1) pendingReadJobs.delete(bridge);
+    else pendingReadJobs.set(bridge, pending - 1);
+  });
+  try {
+    return finish(await Promise.race([inner, deadline]));
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function runNativeJobTimed(bridge, job, options, stats, isExpired = () => false) {
   let attempted = false;
   const alive = () => {
-    if (options.isStopped?.() || Date.now() >= job.expiresAt) throw fail('EXPIRED_OR_UNLOADED');
+    if (isExpired() || options.isStopped?.() || Date.now() >= job.expiresAt) throw fail('EXPIRED_OR_UNLOADED');
   };
-  const call = (key, input) => callHost(bridge, key, input, { guard: alive });
+  const call = (key, input) => callHost(bridge, key, input, { guard: alive, stats });
   const owner = async () => {
     const response = await call('sessionGet', { id: job.sessionId, messageLimit: 1, contentLimit: 1 });
     const session = response?.session;

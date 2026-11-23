@@ -7,7 +7,10 @@ import { createMemoryAccess } from './memory-editor.mjs';
 import { installMemoryEntry, MEMORY_CSS } from './memory-ui.mjs';
 import { makeOutdatedCard, makeOutdatedEntry, createReminderEditor, OUTDATED_CSS } from './outdated-ui.mjs';
 import { THEME_CSS } from './theme.mjs';
-const VERSION = '0.6.3';
+const VERSION = '0.8.1';
+// Idle poll interval. Kept at the previous value so an idle plugin costs exactly what it did
+// before; the win below is chaining, not a shorter idle period.
+const POLL_MS = 300;
 const h = React.createElement;
 let runtime;
 
@@ -132,15 +135,21 @@ ${THEME_CSS}
   const poll = async () => {
     if (state.stopped || state.busy) return;
     state.busy = true;
+    let handed = false;
     try {
       const job = await call('next');
       if (!job || state.stopped) return;
+      handed = true;
       const result = await memoryAccess.run(() => runNativeJob(globalThis.piDesktop, job, { isStopped: () => state.stopped, authorize: async job => (await call('authorize', { id: job.id })).allowed }));
       if (!state.stopped) await call('report', { id: job.id, result });
     } catch { /* The waiting tool times out safely; do not retry a native write or expose private host errors. */ }
     finally { state.busy = false; }
+    // Chain as soon as a job was handed over. One tool call queues several jobs, and letting the
+    // second wait a full tick is added latency with no extra host cost. An idle queue falls back
+    // to the interval, so this never becomes a busy loop.
+    if (handed && !state.stopped) void poll();
   };
-  state.timer = setInterval(() => { void poll(); }, 300);
+  state.timer = setInterval(() => { void poll(); }, POLL_MS);
   state.timer.unref?.();
 }
 export function onUnload() {

@@ -3,8 +3,9 @@ const test=require('node:test'),assert=require('node:assert/strict'),fs=require(
 const manifest=require('../manifest.json');
 async function rig(t){
  let active={sessionId:'a',projectPath:'D:/A',source:'desktop'};const calls=[],tools=[];
- const service={stop(){},read(){},remember(){},update(args,ctx){calls.push({kind:'update',args,ctx});return{status:'updated'};},delete(args,ctx){calls.push({kind:'delete',args,ctx});return{status:'deleted'};},reportOutdated(){},renderer(){},editor(args,ctx){calls.push({kind:'editor',args,ctx});return{status:'read'};},mode(args){calls.push({kind:'mode',args});return{autoSave:true,autoDelete:false};}};
- const sandbox={module:{exports:{}},require:name=>name==='./manifest.json'?manifest:{createService:()=>service},pi:{session:{getActive:async()=>active},agent:{registerTool:async tool=>tools.push(tool),unregisterTool:async()=>{}}}};
+ const service={stop(){},read(){},remember(){},lease:()=>'lease-1',update(args,ctx){calls.push({kind:'update',args,ctx});return{status:'updated'};},delete(args,ctx){calls.push({kind:'delete',args,ctx});return{status:'deleted'};},reportOutdated(){},renderer(method,args){calls.push({kind:'renderer',method,args});if(method==='stats')return{timings:[],waits:[],jobs:0,blocked:0};},editor(args,ctx){calls.push({kind:'editor',args,ctx});return{status:'read'};},mode(args){calls.push({kind:'mode',args});return{autoSave:true,autoDelete:false};}};
+ const log={start(){},stop(){return Promise.resolve(false)},records(){return[]},status(){return{enabled:false,path:'.knowstack/timings.jsonl',lines:0}},append(){return null}};
+ const sandbox={module:{exports:{}},require:name=>name==='./manifest.json'?manifest:name==='./timing-log.js'?{createTimingLog:()=>log}:{createService:()=>service},pi:{session:{getActive:async()=>active},agent:{registerTool:async tool=>tools.push(tool),unregisterTool:async()=>{}}}};
  vm.runInNewContext(fs.readFileSync(path.join(__dirname,'../main.js'),'utf8'),sandbox);const main=sandbox.module.exports;await main.onLoad();t.after(()=>main.onUnload());return{main,calls,tools,setActive:value=>{active=value;}};
 }
 test('view context returns only host-selected metadata; unknown and cross-session requests reject',async t=>{
@@ -24,4 +25,20 @@ test('view editor and modes are bound to host-selected session, not supplied pro
 test('new model mutation tools receive unmodified trusted execution context',async t=>{
  const r=await rig(t);const ctx={sessionId:'origin',turnId:'trusted-turn'};for(const name of ['update_memory','delete_memory'])await r.tools.find(tool=>tool.name===name).execute({readToken:'read',items:[]},ctx);
  assert.ok(r.calls.every(call=>call.ctx===ctx));assert.deepEqual(r.calls.map(call=>call.kind),['update','delete']);
+});
+test('timing diagnostics panel channel is whitelisted, lease-scoped and never reads memory',async t=>{
+ const r=await rig(t);
+ assert.ok(manifest.rendererCallMethods.includes('stats'),'stats channel not declared');
+ const before=r.calls.length;
+ assert.deepEqual(await r.main.onPanelInvoke('memory.stats'),{timings:[],waits:[],jobs:0,blocked:0});
+ assert.equal(r.calls.length,before+1);
+ const call=r.calls.at(-1);
+ assert.equal(call.kind,'renderer');assert.equal(call.method,'stats');
+ assert.equal(call.args.lease,'lease-1','panel must borrow the current renderer lease');
+ assert.deepEqual(Object.keys(call.args),['lease'],'panel cannot supply its own session or turn');
+ // Diagnostics never touch memory writes or the editor.
+ assert.ok(!r.calls.some(c=>['editor','update','delete'].includes(c.kind)));
+ // No active local session still refuses the panel, exactly like the memory view itself.
+ r.setActive(null);await assert.rejects(r.main.onPanelInvoke('memory.stats'),/NO_PANEL_PROJECT/);
+ r.setActive({sessionId:'r',projectPath:'remote-project:x',source:'remote'});await assert.rejects(r.main.onPanelInvoke('memory.stats'),/NO_PANEL_PROJECT/);
 });

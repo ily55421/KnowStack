@@ -3,3 +3,9 @@ node_modules/
 *.log
 .DS_Store
 Thumbs.db
+
+# 本地 Agent 工具的运行时簿记（skill-learning 队列等），不是插件源码，也不应进入安装包
+.agents/
+
+# 调用耗时诊断的持久化日志（timing-log.js 写入），运行时产物，不是插件源码
+.knowstack/

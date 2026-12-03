@@ -1,12 +1,26 @@
 import { normalizePath } from './native-memory.mjs';
 const fail = code => Object.assign(new Error(code), { code });
-export function createViewClient(bridge, { schedule = setInterval, unschedule = clearInterval } = {}) {
+export function createViewClient(bridge, { schedule = setInterval, unschedule = clearInterval, timeoutMs = 60000 } = {}) {
   let stopped = false, selection = null, version = 0, pending = null, contextPending = null, changing = false, cached = null, contextError = 'PANEL_CONTEXT_CHANGING';
   let generation = 0, requestedKey = '', unsubscribeActivation;
   const identity = value => JSON.stringify([value?.sessionId ?? '', normalizePath(value?.projectPath) ?? '']);
   let mode = { autoSave: false, autoDelete: false, loaded: false, busy: false, error: '' };
   const contexts = new Set(), modes = new Set();
-  const invoke = (channel, args) => { if (stopped) throw fail('UNLOADED'); return bridge.invoke(channel, args); };
+  // 宿主 invoke 没有取消接口：超时只让面板回到可重试状态，不声称底层调用已终止。
+  const invoke = (channel, args) => {
+    if (stopped) throw fail('UNLOADED');
+    const budget = Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 60000;
+    let timer;
+    const deadline = new Promise((resolve, reject) => {
+      timer = setTimeout(() => reject(fail('HOST_TIMEOUT')), budget);
+      timer?.unref?.();
+    });
+    // 同步发起调用，只给等待加界：旧契约要求激活时立刻发出 memory.context。
+    let started;
+    try { started = Promise.resolve(bridge.invoke(channel, args)); }
+    catch (error) { clearTimeout(timer); throw error; }
+    return Promise.race([started, deadline]).finally(() => clearTimeout(timer));
+  };
   const publishMode = patch => { if (!stopped) { mode = {...mode,...patch}; for (const fn of modes) fn(mode); } };
   const same = s => !!selection && s?.sessionId === selection.sessionId && s?.contextVersion === selection.contextVersion;
   const refresh = () => {

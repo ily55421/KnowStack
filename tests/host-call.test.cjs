@@ -42,43 +42,38 @@ test('host default INTERNAL remains distinguishable without copying its message'
 
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-test('native read jobs cap unresolved IPC and recover a slot only when it settles', async t => {
+test('native reads continue dispatching beyond four unresolved IPC calls', async t => {
   const { runNativeJob } = await native;
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
   const calls = [];
   const bridge = {
     channels: { invoke: { sessionGet: 'session' } },
-    invoke(channel, { id }) {
-      return new Promise(resolve => { calls.push({ id, resolve }); });
-    },
+    invoke(channel, { id }) { return new Promise(resolve => { calls.push({ id, resolve }); }); },
   };
   const run = (sessionId, expiresAt = Date.now() + 100) => runNativeJob(bridge, { operation: 'session', sessionId, expiresAt });
   const success = id => ({ ok: true, data: { session: { id, projectPath: 'D:/a' } } });
   assert.equal((await run('expired', Date.now())).errorCode, 'EXPIRED_OR_UNLOADED');
   assert.equal(calls.length, 0);
+
   const timedOut = [];
-  for (const id of ['first', 'second', 'third', 'fourth']) {
+  for (const id of ['first', 'second', 'third', 'fourth', 'fifth', 'sixth']) {
     const job = run(id);
     await flush();
+    assert.equal(calls.at(-1).id, id);
     t.mock.timers.tick(100);
     timedOut.push(await job);
   }
   assert.ok(timedOut.every(result => result.errorCode === 'EXPIRED_OR_UNLOADED'));
-  assert.deepEqual(timedOut.map(result => result.timings.pendingReadJobs), [1, 2, 3, 4]);
-  let refused;
-  void run('blocked').then(result => { refused = result; });
-  await flush();
-  assert.equal(refused?.errorCode, 'HOST_BUSY');
-  assert.equal(refused.timings.pendingReadJobs, 4);
-  assert.deepEqual(calls.map(x => x.id), ['first', 'second', 'third', 'fourth']);
+  assert.deepEqual(timedOut.map(result => result.timings.pendingReadJobs), [1, 2, 3, 4, 5, 6]);
 
   calls[0].resolve(success('first'));
   await flush();
   const healthy = run('healthy');
-  assert.deepEqual(calls.map(x => x.id), ['first', 'second', 'third', 'fourth', 'healthy']);
-  calls[4].resolve(success('healthy'));
+  await flush();
+  assert.equal(calls.at(-1).id, 'healthy');
+  calls.at(-1).resolve(success('healthy'));
   assert.equal((await healthy).status, 'session');
-  for (const call of calls.slice(1, 4)) call.resolve(success(call.id));
+  for (const call of calls.slice(1, 6)) call.resolve(success(call.id));
   await flush();
 });
 
@@ -119,4 +114,24 @@ test('an in-flight native write keeps the shared queue until the save settles', 
   assert.equal(result.errorCode, 'EXPIRED_OR_UNLOADED');
   assert.equal((await following).status, 'session');
   assert.deepEqual(calls, [...beforeSave, 'session']); // 晚到的保存响应不会触发回读。
+});
+
+test('a hung host invoke times out and retries once for reads', async () => {
+  const { callHost } = await mod;
+  let calls = 0;
+  const bridge = { channels: { invoke: { sessionGet: 'session' } }, invoke() {
+    calls += 1;
+    return calls === 1 ? new Promise(() => {}) : Promise.resolve({ ok: true, data: { session: { id: 'a' } } });
+  } };
+  const value = await callHost(bridge, 'sessionGet', { id: 'a' }, { timeoutMs: 20, delay: async () => {} });
+  assert.deepEqual(value, { session: { id: 'a' } });
+  assert.equal(calls, 2, '挂起的只读 IPC 超时后应重试一次');
+});
+
+test('a hung write invoke is never retried', async () => {
+  const { callHost } = await mod;
+  let calls = 0;
+  const bridge = { channels: { invoke: { projectGroupMemorySave: 'save' } }, invoke() { calls += 1; return new Promise(() => {}); } };
+  await assert.rejects(callHost(bridge, 'projectGroupMemorySave', {}, { timeoutMs: 20 }), error => error.code === 'HOST_IPC_TIMEOUT');
+  assert.equal(calls, 1, '写入超时后绝不能重试');
 });

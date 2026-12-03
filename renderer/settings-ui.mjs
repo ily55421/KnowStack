@@ -69,59 +69,16 @@ export function mountSettings(container, controller, onClose, doc = document, ve
   const dismiss = el('button', 'ks-close', '×'); dismiss.type = 'button'; dismiss.dataset.ksKey = 'close'; dismiss.setAttribute('aria-label', '关闭设置'); dismiss.addEventListener('click', close);
   header.append(heading, dismiss);
   const body = el('div', 'ks-body');
-  const backendBox = el('div', 'ks-default ks-backend');
-  const backendLabel = el('label', 'ks-backend-label', '记忆后端'); backendLabel.htmlFor = 'knowstack-memory-backend';
-  const backend = el('select', 'ks-backend-select'); backend.id = 'knowstack-memory-backend'; backend.dataset.ksKey = 'backend';
-  backend.setAttribute('aria-describedby', 'knowstack-backend-hint knowstack-backend-scope knowstack-backend-route knowstack-backend-auto');
-  for (const [value, label] of [['native', 'PI 原生'], ['powercontext', 'PowerContext'], ['auto', '自动（优先 PowerContext）']]) {
-    const option = el('option', '', label); option.value = value; backend.append(option);
-  }
-  backend.addEventListener('change', () => { if (!backend.disabled) void controller.setBackend(backend.value); });
-  const server = el('div', 'ks-server-row');
-  const serverLabel = el('label', 'ks-backend-label', 'Local Server'); serverLabel.htmlFor = 'knowstack-powercontext-url';
-  const serverUrl = el('input', 'ks-backend-url-input'); serverUrl.id = 'knowstack-powercontext-url'; serverUrl.type = 'url';
-  serverUrl.dataset.ksKey = 'server'; serverUrl.spellcheck = false;
-  const saveServer = el('button', 'ks-server-save', '保存地址'); saveServer.type = 'button'; saveServer.dataset.ksKey = 'server-save';
-  saveServer.addEventListener('click', () => { if (!saveServer.disabled) void controller.setServerUrl(serverUrl.value.trim()).catch(() => {}); });
-  server.append(serverLabel, serverUrl, saveServer);
-  const backendHint = el('p', 'ks-hint', 'KnowStack 统一管理记忆入口；切换后端不会迁移已有记忆，需要时可手动同步当前项目。'); backendHint.id = 'knowstack-backend-hint';
-  const backendScope = el('p', 'ks-hint', 'PowerContext 为当前会话匹配到的每个项目目录单独使用 pi-desktop/workspace binding；缺失时自动建立独立 Scope，同组其他目录不共享，不回退到 Default Scope。'); backendScope.id = 'knowstack-backend-scope';
-  const backendToken = el('p', 'ks-hint', '若 PowerContext 已开启访问控制，请在启动 PI-Desktop 前设置 KNOWSTACK_POWERCONTEXT_TOKEN 环境变量；令牌不写入插件设置。'); backendToken.id = 'knowstack-backend-token';
-  const routeLine = el('p', 'ks-hint'); routeLine.id = 'knowstack-backend-route'; routeLine.setAttribute('role', 'status');
-  const backendAuto = el('p', 'ks-hint', '「自动」（默认）优先使用 PowerContext：插件每 10 秒在后台探测一次，服务不可达（连接失败、5xx、未授权）时自动改用 PI 原生并在上一行标注原因；降级期间的新记忆只写入原生，服务恢复后需手动同步。'); backendAuto.id = 'knowstack-backend-auto';
-  const sync = el('button', 'ks-sync', '同步当前项目到 PowerContext'); sync.type = 'button'; sync.dataset.ksKey = 'sync';
-  sync.addEventListener('click', () => { if (!sync.disabled) void controller.sync().catch(() => {}); });
-  const syncStatus = el('p', 'ks-hint'); syncStatus.id = 'knowstack-sync-status'; syncStatus.setAttribute('role', 'status');
-  const syncBox = el('div', 'ks-sync-box'); syncBox.append(sync, syncStatus);
-  backendBox.append(backendLabel, backend, server, routeLine, backendHint, backendScope, backendAuto, backendToken, syncBox);
-  const nativeBox = el('div', 'ks-default ks-native-options');
-  const nativeHeading = el('strong', 'ks-native-heading', '原生记忆调度');
-  const nativeHint = el('p', 'ks-hint', '仅 PI 原生记忆生效：并发数为 1–4 的整数，执行超时为 5–60 秒。'); nativeHint.id = 'knowstack-native-options-hint';
-  const nativeRow = el('div', 'ks-native-row');
-  const nativeConcurrencyField = el('div', 'ks-native-field');
-  const nativeConcurrencyLabel = el('label', '', '并发数（1–4）'); nativeConcurrencyLabel.htmlFor = 'knowstack-native-concurrency';
-  const nativeConcurrencyInput = el('input', 'ks-native-input'); nativeConcurrencyInput.id = 'knowstack-native-concurrency'; nativeConcurrencyInput.type = 'number';
-  nativeConcurrencyInput.dataset.ksKey = 'native-concurrency'; nativeConcurrencyInput.inputMode = 'numeric';
-  nativeConcurrencyInput.setAttribute('min', '1'); nativeConcurrencyInput.setAttribute('max', '4'); nativeConcurrencyInput.setAttribute('step', '1');
-  nativeConcurrencyInput.setAttribute('aria-describedby', nativeHint.id);
-  const nativeTimeoutField = el('div', 'ks-native-field');
-  const nativeTimeoutLabel = el('label', '', '执行超时（秒，5–60）'); nativeTimeoutLabel.htmlFor = 'knowstack-native-timeout';
-  const nativeTimeoutInput = el('input', 'ks-native-input'); nativeTimeoutInput.id = 'knowstack-native-timeout'; nativeTimeoutInput.type = 'number';
-  nativeTimeoutInput.dataset.ksKey = 'native-timeout'; nativeTimeoutInput.inputMode = 'numeric'; nativeTimeoutInput.readOnly = true; nativeTimeoutInput.setAttribute('readonly', '');
-  nativeTimeoutInput.setAttribute('min', '5'); nativeTimeoutInput.setAttribute('max', '60'); nativeTimeoutInput.setAttribute('step', '1'); nativeTimeoutInput.setAttribute('aria-readonly', 'true');
-  nativeTimeoutInput.setAttribute('aria-describedby', nativeHint.id);
-  const saveNativeOptions = el('button', 'ks-server-save ks-native-save', '保存'); saveNativeOptions.type = 'button'; saveNativeOptions.dataset.ksKey = 'native-options-save';
-  saveNativeOptions.addEventListener('click', () => {
-    if (saveNativeOptions.disabled) return;
-    void controller.setNativeOptions({
-      nativeConcurrency: Number(nativeConcurrencyInput.value),
-      nativeReadTimeout: Number(nativeTimeoutInput.value) * 1000,
-    }).catch(() => {});
-  });
-  nativeConcurrencyField.append(nativeConcurrencyLabel, nativeConcurrencyInput);
-  nativeTimeoutField.append(nativeTimeoutLabel, nativeTimeoutInput);
-  nativeRow.append(nativeConcurrencyField, nativeTimeoutField, saveNativeOptions);
-  nativeBox.append(nativeHeading, nativeHint, nativeRow);
+  // 存储位置固定为项目内的 JSON 文件：不再有后端下拉、Local Server、原生调度或同步控件。
+  const storageBox = el('div', 'ks-default ks-storage');
+  const storageHeading = el('strong', 'ks-native-heading', '记忆存储位置');
+  const storageHint = el('p', 'ks-hint', '每个项目的记忆直接保存在该项目目录下的 .knowstack/memory.json，一个项目一个文件；不使用宿主数据库，也不连接任何本机服务。');
+  storageHint.id = 'knowstack-storage-hint';
+  const storagePath = el('p', 'ks-hint'); storagePath.id = 'knowstack-storage-path';
+  storagePath.setAttribute('role', 'status'); storagePath.setAttribute('aria-live', 'polite');
+  storagePath.setAttribute('aria-describedby', storageHint.id);
+  const storageSync = el('p', 'ks-hint', '该文件可自行备份、纳入版本管理或复制到另一台机器；写入按文件串行执行并回读核对，结果不明时会阻止该文件继续写入。');
+  storageBox.append(storageHeading, storageHint, storagePath, storageSync);
   const defaultBox = el('div', 'ks-default');
   const defaultSaveRow = el('div', 'ks-row ks-default-item');
   const defaultSaveCopy = el('div', 'ks-copy');
@@ -140,7 +97,7 @@ export function mountSettings(container, controller, onClose, doc = document, ve
   const hint = el('p', 'ks-hint', '说明：删除开关仅控制模型自主清理，手动删除随时可用；修改功能始终可用且不设开关。');
   const list = el('ul', 'ks-list'); const rows = new Map();
   const empty = el('p', 'ks-empty'); const error = el('p', 'ks-error'); error.setAttribute('role', 'alert');
-  body.append(backendBox, defaultBox, nativeBox, listHeading, hint, list, empty, error);
+  body.append(storageBox, defaultBox, listHeading, hint, list, empty, error);
   const footer = el('footer'); const status = el('span', 'ks-status');
   status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const done = el('button', 'ks-done', '完成'); done.type = 'button'; done.dataset.ksKey = 'done'; done.addEventListener('click', close);
@@ -149,33 +106,10 @@ export function mountSettings(container, controller, onClose, doc = document, ve
     const focusKey = dialog.contains(doc.activeElement) ? doc.activeElement?.dataset?.ksKey : lastFocusKey;
     lastFocusKey = focusKey;
     const scroll = body.scrollTop;
-    const configured = state.backend || 'auto';
-    if (backend.value !== configured) backend.value = configured;
-    backend.disabled = state.busy || !state.loaded;
-    const serverAddress = state.powerContextBaseUrl || (state.loaded || state.error ? '暂不可用' : '读取中…');
-    if (doc.activeElement !== serverUrl) serverUrl.value = serverAddress;
-    serverUrl.disabled = saveServer.disabled = state.busy || !state.loaded;
-    const nativeConcurrency = Number.isInteger(state.nativeConcurrency) ? state.nativeConcurrency : 2;
-    const nativeReadTimeout = Number.isInteger(state.nativeReadTimeout) ? state.nativeReadTimeout : 30000;
-    if (doc.activeElement !== nativeConcurrencyInput) nativeConcurrencyInput.value = String(nativeConcurrency);
-    if (doc.activeElement !== nativeTimeoutInput) nativeTimeoutInput.value = String(nativeReadTimeout / 1000);
-    nativeConcurrencyInput.disabled = nativeTimeoutInput.disabled = saveNativeOptions.disabled = state.busy || !state.loaded;
-    const route = state.route || configured;
-    const reason = state.fallbackReason ? `：${state.fallbackReason}` : '：POWERCONTEXT_UNAVAILABLE';
-    setText(routeLine, !state.loaded ? '当前使用：读取中…'
-      : configured === 'native' ? '当前使用：PI 原生。'
-      : route === 'powercontext' ? (configured === 'auto' ? '当前使用：PowerContext（自动检测正常）。' : '当前使用：PowerContext。')
-      : configured === 'auto' ? `当前使用：PI 原生（PowerContext 不可达，已自动降级${reason}）。`
-      : '当前使用：PowerContext（本轮尚未确认可用性）。');
-    const syncReady = route === 'powercontext';
-    sync.disabled = state.busy || !state.loaded || !syncReady;
-    const result = state.syncResult;
-    setText(syncStatus, !syncReady
-      ? (configured === 'auto' ? 'PowerContext 当前不可达（已降级到 PI 原生），恢复后才能同步。' : '切换到 PowerContext 后可把当前项目的 PI 原生记忆同步过去。')
-      : !result ? '只新增缺失条目，不改写、不删除；可重复点击。'
-      : result.status === 'synced'
-        ? `已同步：新增 ${result.added}，已存在 ${result.duplicates}，同名冲突 ${result.conflicts}，失败 ${result.failed}${result.remaining ? `，待续 ${result.remaining}` : ''}`
-        : `同步未完成：${result.errorCode || result.status}${result.added ? `（已新增 ${result.added}）` : ''}`);
+    // 存储位置固定：只显示项目内的 JSON 文件路径，不再有后端/路由/同步状态。
+    setText(storagePath, state.loaded
+      ? '存储位置：<项目目录>\\.knowstack\\memory.json'
+      : (state.error ? '存储位置未确认，请点击「刷新」核对。' : '正在读取项目绑定…'));
     updateSwitch(defaultSave, state.autoSave, state);
     updateSwitch(defaultDelete, state.autoDelete, state);
     setText(count, `项目记忆控制${state.loaded ? ` · ${state.projects.length}` : ''}`);

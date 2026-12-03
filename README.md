@@ -1,6 +1,28 @@
-# 知栈 · KnowStack 0.9.9
+# 知栈 · KnowStack 0.9.19
 
-KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理五个 Agent 工具、侧栏、设置和审批；存储默认使用 **自动路由**：本机 PowerContext 可用时优先使用它，不可达时自动改用 PI 原生；也可以显式锁定 PI 原生或 PowerContext。两种后端不自动迁移、不双写，始终复用同一套项目隔离、读取凭证、冲突检测和回读校验。
+KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理五个 Agent 工具、侧栏、设置和审批；每个项目的记忆以 `.knowstack/memory.json` 一个文件存放在该项目目录内，由插件的文件读写授权直接访问，不经数据库、不起本机服务、不发起网络请求。会话项目由主体进程从活动会话解析，面板与模型都不能指定；读写始终经过同一套项目隔离、读取凭证、修订号冲突检测和写后回读校验。
+
+> **0.9.19 修复面板读不到记忆的两个分支：** 宿主把“文件还不存在”报成 `NOT_FOUND`（消息形如 `path not found: …`、`File not found: …`），旧代码只识别 `ENOENT` 文本，于是把“这个项目还没有 memory.json”当成读取失败；现在按空记忆开始并可正常编辑。非工具调用（侧栏视图、卡片）由宿主按“当前工作区”解析文件根，会话项目不在当前工作区时会被拒绝并只返回笼统错误；现在返回专用 `JSON_FILE_OUTSIDE_WORKSPACE`，提示把该项目切为当前工作区，且绝不写入。验证见 [0.9.19 验证说明](docs/verification-0.9.19.md)。
+> **0.9.18 记忆改为项目内 JSON 文件：** 移除 PowerContext 与宿主数据库依赖，每个项目的记忆直接保存在该项目目录下的 `.knowstack/memory.json`（一个项目一个文件），由插件文件授权直接读写。当前会话项目由主体进程从活动会话解析，面板与模型都不能指定；写入按文件串行、修订号比对与写后回读，结果不明时阻止该文件继续写入。验证见 [0.9.18 验证说明](docs/verification-0.9.18.md)。
+
+> **0.9.17 放宽原生读取超时：** 用户安装 0.9.16 后仍遇到读取失败。本版将原生读取默认超时从 30 秒提高到 60 秒，为慢宿主读取留出更充裕的作业执行时间；写入仍保持 30 秒总预算。验证见 [0.9.17 验证说明](docs/verification-0.9.17.md)。
+> **0.9.16 修复少量成功后大面积读取超时：** 作业层有 30 秒截止时间，但单次 `bridge.invoke` 没有超时；一个宿主 IPC 挂住会占满读取槽直到 30 秒。本版给单次 IPC 加 5 秒超时，只读调用重试一次，写入绝不重试；同时在途读取上限降为 2，降低宿主压力。验证见 [0.9.16 验证说明](docs/verification-0.9.16.md)。
+
+
+> **0.9.15 修复领取阶段等待导致的全插件停摆：** 多个项目同时读不出来时，定位到主服务 `next()` 在标记作业已领取后还会等待 `backendInfo()` / `settings()`；一旦等待挂起，Renderer 领取循环停止，后续读写全部 30 秒超时。本版把领取改为纯同步检查，权限与开关校验统一后移到 `authorize`，并传回具体错误码。验证见 [0.9.15 验证说明](docs/verification-0.9.15.md)。
+
+
+> **0.9.14 移除 Renderer 重复读取队列：** 真实项目 `E:\workspace\tf` 的遥测显示，读取作业被领取后大多没走到宿主记忆 API。根因是主服务已限流并排队，Renderer 又叠加一层读取信号量，两层队列使已领取作业无法执行回报。本版移除 Renderer 二次队列，读取限流、排队和超时统一由主服务管理。验证见 [0.9.14 验证说明](docs/verification-0.9.14.md)。
+
+
+> **0.9.13 修复插件彻底不可用：** 0.9.12 的读取失败回报里，写入作业抛错时 `return` 跳过了 `finally`，导致 `activeJobs` 不再递减、领取循环停止——此后 `mode` 与 `read` 全部无人领取，30 秒后排超时，表现为「未保存 / 无法读取项目开关」和面板永久空白。本版把执行与回报分离、名额释放固定在 `finally`，失败回执保留真实错误码；同时给渲染器读取并发加 4 个硬上限，避免压满宿主 `invoke`。验证见 [0.9.13 验证说明](docs/verification-0.9.13.md)。
+
+
+> **0.9.12 修复右侧面板空白与永久「读取中」：** 面板 `load()` 一旦把 `busy` 置上，若宿主调用失败或长期不返回，编辑器就永久停在读取中/空白，之后任何重试都被 `busy` 挡掉，只能人工「重新读取」或重载插件。本版给面板的宿主调用加 60 秒有界等待（`HOST_TIMEOUT`，只让面板回到可重试状态，不声称底层调用已终止），并在加载失败且无草稿时按 1.5s / 3s / 6s 有界自动重试；有未保存草稿时绝不自动重试，避免覆盖修改。验证见 [0.9.12 验证说明](docs/verification-0.9.12.md)。
+
+> **0.9.11 修复读取无限并发导致的完全阻塞：** 0.9.10 取消读取并发上限后，读取被无限派发到不可取消的宿主 IPC，多个整表读取互相拖死，实测真实遥测里 19 次读取各自跑满 30 秒，工具与面板一起失效。本版改为“在途读取上限（默认 4）+ 排队等待”：读取之间仍互不排斥、同项目可并行，超出上限只在队列等待，既不失败也不无限铺；会话检查另有独立预算，读取占满时面板仍可刷新。验证见 [0.9.11 验证说明](docs/verification-0.9.11.md)。
+
+> **0.9.10 同项目读取并发、写入排队：** 原生读取不再占用写入并发槽，也不受同项目读写车道或固定 4 个未完成 IPC 的限制；同项目读取可并行并可与写入同时执行。同项目写入继续按绑定串行排队，跨项目写入并发仍由 1–4 的设置控制。超时读取仍会拒绝迟到结果，但宿主 IPC 本身不能取消。验证见 [0.9.10 验证说明](docs/verification-0.9.10.md)。
 
 > **0.9.9 修复设置页旧降级状态滞留：** 设置页此前把项目列表扫描与后端路由刷新绑定在一起；项目扫描失败时，即使自动路由已恢复 PowerContext，界面仍显示旧降级状态。本版在扫描失败分支仍独立查询后端状态，使恢复后的 `route` 覆盖旧状态。已用回归测试复现并验证修复。
 
@@ -51,7 +73,7 @@ KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理五个 Age
 
 ## 开始使用
 
-1. 加载当前项目根目录，或安装 `dist/local.project-memory-api-probe-0.9.9.piplug`。
+1. 加载当前项目根目录，或安装 `dist/local.project-memory-api-probe-0.9.19.piplug`。
 2. 授予清单中的权限；升级后的新权限不能仅靠热重载自动获得。
 3. 开始一个 Agent 会话，或重启已有会话的 Agent，使新的扩展指引生效。工具目录也可能需要下一轮消息刷新。
 4. 每轮开始读取当前选定后端的项目记忆并复用长期事实。收尾有真正新知识才重新读取、去重保存；同主题事实改变用 `update_memory` 保持原 ID。明确失效且模型删除开启时用 `delete_memory`，关闭时只生成用户检查提醒。
@@ -72,7 +94,7 @@ KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理五个 Age
 
 **0.4.3 输入焦点修复：** 删除记忆和放弃草稿改用编辑器内确认，不再打开系统 `window.confirm()`，避免系统模态框影响聊天输入焦点。确认框默认聚焦“取消”，支持 Esc 取消；确认删除仍只是修改草稿，保存后才生效。如果旧版聊天框暂时无法输入，可先切换侧边栏内容恢复，再安装新版。真实宿主修复效果尚待安装验收，详见 [验证记录](docs/verification-0.4.3.md)。
 
-侧栏通过 `pluginBridge` 的本插件限定通道查询宿主 `session.getActive()`，由后台复核选中会话；原生读写仍复用固定可信 Renderer 通道及同一串行队列，不修改宿主、不动态加载宿主模块、不直接访问数据库。历史提醒的“定位编辑器”保留原来独立的用户确认流程。
+侧栏通过 `pluginBridge` 的本插件限定通道查询宿主 `session.getActive()`，由后台复核选中会话；原生读写复用固定可信 Renderer 通道，同项目写入共用串行队列，读取可并行且不占用写入并发槽，跨项目写入并发受设置限制；不修改宿主、不动态加载宿主模块、不直接访问数据库。历史提醒的“定位编辑器”保留原来独立的用户确认流程。
 
 当前界面示例（Chromium、模拟项目）：[窄栏](docs/verification-0.6.0/docked-390-light.png) · [深色窄栏](docs/verification-0.6.0/docked-390-dark.png) · [桌面侧栏](docs/verification-0.6.0/docked-1100-light.png)。这些不是实际宿主 reload 后的截图。
 
@@ -215,9 +237,8 @@ KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理五个 Age
 | `agent.extension` | 注入固定的提炼／去重／回执指引，不读写文件知识库 |
 | `renderer.extension` | 真实确认卡、项目开关及固定内部 IPC 记忆读写 |
 | `ui.view` | 在宿主工作面板内展示本插件的正式记忆侧栏 |
-| `fs.read` | 仅读取工作区内 `.knowstack/timings.jsonl` 诊断历史与 `.knowstack/service-ids.json` 目录身份 |
-| `fs.write` | 仅写入上述两个文件；不包含记忆正文 |
-| `net.fetch` | 仅由主进程连接 `127.0.0.1` / `localhost` 的 PowerContext Local Server；不允许外网地址 |
+| `fs.read` | 仅读取工作区内 `.knowstack/timings.jsonl` 诊断历史与 `.knowstack/memory.json` 项目记忆 |
+| `fs.write` | 仅写入上述两个文件：项目记忆文件按项目独立，写入串行执行并回读核对 |
 
 文件读写权限仅限 `.knowstack/timings.jsonl`（诊断）与 `.knowstack/service-ids.json`（目录身份）。PI 原生模式的记忆本体仍由宿主原生记忆接口保存；选择 PowerContext 后，主进程通过获准的本机 HTTP 接口读取和写入所选 Scope。项目归属来自固定 Renderer `sessionGet` 与项目组元数据，目录身份来自上述 id 文件；Agent 不能提交任意目录、Scope 或 id。会话读取仍使用固定通道，限制为 1 条消息、1 字符内容，消息正文不回传 Agent，也不用于提炼。没有 `session.read.own` 或 `desktop.control` 权限，不开启任意 IPC、直接数据库写入或宿主源码修改。
 
@@ -278,7 +299,7 @@ node tests/switching-cdp.cjs
 node tests/theme-cdp.cjs
 ```
 
-先运行 `node scripts/check-release.cjs` 检查版本、权限、文档链接与运行依赖，再用 `node scripts/check-release.cjs --list` 获取受控打包清单。将清单中的文件复制到干净暂存目录，对该目录调用 PI-Desktop 的 `PluginCheck` 与 `PluginPack`，生成 `dist/local.project-memory-api-probe-0.9.9.piplug`；不要直接打包含 `.agents/`、`.knowstack/` 或测试文件的工作目录，也不要手工压缩安装包。CDP 脚本需要本机 Chrome，可通过 `CHROME_PATH` 指定；只操作模拟数据。运行前设置 `PI_SCRATCH_DIR`、`TMP`、`TEMP`、`TMPDIR` 到本会话 scratch，设置 `KNOWSTACK_SCREENSHOT_DIR` 控制截图位置。浏览器脚本分别验证主题、侧栏、设置、项目切换、输入与提醒。
+先运行 `node scripts/check-release.cjs` 检查版本、权限、文档链接与运行依赖，再用 `node scripts/check-release.cjs --list` 获取受控打包清单。将清单中的文件复制到干净暂存目录，对该目录调用 PI-Desktop 的 `PluginCheck` 与 `PluginPack`，生成 `dist/local.project-memory-api-probe-0.9.19.piplug`；不要直接打包含 `.agents/`、`.knowstack/` 或测试文件的工作目录，也不要手工压缩安装包。CDP 脚本需要本机 Chrome，可通过 `CHROME_PATH` 指定；只操作模拟数据。运行前设置 `PI_SCRATCH_DIR`、`TMP`、`TEMP`、`TMPDIR` 到本会话 scratch，设置 `KNOWSTACK_SCREENSHOT_DIR` 控制截图位置。浏览器脚本分别验证主题、侧栏、设置、项目切换、输入与提醒。
 0.3.0 的新增功能已用 Node 回归和真实 Chrome DOM（模拟项目数据）检查，涵盖自动同步、失败保护、设置入口、键盘操作、窄屏及长列表；未以真实项目的新增／删除验证本版，也未重新做真实记忆写入验收。复现步骤与证据见 [0.3.0 验证说明](docs/verification-0.3.0.md)。
 
 上述 0.3.0 浏览器验证的挂载点使用了全屏节点，漏掉真实宿主的 0×0 节点兼容问题，不能作为宿主弹窗可见的证据。0.3.1 将该条件纳入回归；真实宿主弹窗仍需安装／重载后验收，不以模拟截图冒充。

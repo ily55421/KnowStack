@@ -148,7 +148,9 @@ export async function bootMemoryView(bridge = globalThis.pluginBridge, doc = doc
   return {client,editor,stats,stop(){stopped=true;unmount();editor.stop();client.stop();stats.remove();unsubscribe?.();style.remove();themeStyle.remove();}};
 }
 if(globalThis.document?.getElementById('memory-root') && globalThis.pluginBridge){
-  void bootMemoryView().then(view=>{globalThis.addEventListener('pagehide',()=>view.stop(),{once:true});}).catch(()=>{
-    const error=document.createElement('p');error.id='boot-error';error.textContent='项目记忆未能加载。请重载插件并确认侧栏视图权限。';document.getElementById('memory-root').append(error);
+  void bootMemoryView().then(view=>{globalThis.addEventListener('pagehide',()=>view.stop(),{once:true});}).catch(error=>{
+    const text=document.createElement('p');text.id='boot-error';
+    text.textContent=`项目记忆未能加载（${error?.code || 'BOOT_FAILED'}）。请重载插件并确认侧栏视图权限。`;
+    document.getElementById('memory-root').append(text);
   });
 }

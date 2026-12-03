@@ -102,7 +102,7 @@ test('timeout diagnostics distinguish queue and claimed stages without changing 
   assert.doesNotMatch(JSON.stringify(log.records()), /PRIVATE|sessionId|turnId|projectPath/);
 });
 
-test('native read jobs get a 30s default execution budget', async t => {
+test('native read jobs get a 60s default execution budget', async t => {
   const service = createService({
     getSession: async ({ sessionId }) => ({ sessionId, projectPath: 'D:/alpha', source: 'desktop' }),
     getSettings: async () => ({ storageBackend: 'native' }),
@@ -115,36 +115,37 @@ test('native read jobs get a 30s default execution budget', async t => {
   await tick();
   const job = await service.renderer('next', { lease });
   assert.equal(job.operation, 'read');
-  assert.equal(job.expiresAt - 1000, 30000);
+  assert.equal(job.expiresAt - 1000, 60000);
   await service.stop();
   assert.equal((await pending).errorCode, 'PLUGIN_UNLOADED');
 });
 
-test('native read diagnostics retain up to four timed-out slots until the underlying IPC settles', async t => {
+test('native reads dispatch beyond four unresolved IPCs and retain their pending count', async t => {
   const { runNativeJob } = await import('../renderer/native-memory.mjs');
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
   const releases = [];
   const bridge = { channels: { invoke: { sessionGet: 'sessionGet' } }, invoke: () => new Promise(resolve => { releases.push(resolve); }) };
   const timedOut = [];
-  for (const sessionId of ['first', 'second', 'third', 'fourth']) {
+  for (const sessionId of ['first', 'second', 'third', 'fourth', 'fifth', 'sixth']) {
     const job = runNativeJob(bridge, { operation: 'session', sessionId, expiresAt: Date.now() + 100 });
     await tick();
+    assert.equal(releases.length, timedOut.length + 1);
     t.mock.timers.tick(100);
     timedOut.push(await job);
   }
   assert.ok(timedOut.every(result => result.errorCode === 'EXPIRED_OR_UNLOADED'));
-  assert.deepEqual(timedOut.map(result => result.timings.pendingReadJobs), [1, 2, 3, 4]);
-  assert.deepEqual(timedOut.map(result => result.timings.lastReadStartedAt), [1000, 1100, 1200, 1300]);
-  const blocked = await runNativeJob(bridge, { operation: 'session', sessionId: 'blocked', expiresAt: Date.now() + 100 });
-  assert.equal(blocked.errorCode, 'HOST_BUSY');
-  assert.equal(blocked.timings.pendingReadJobs, 4);
-  for (const release of releases) release({ ok: true, data: {} });
+  assert.deepEqual(timedOut.map(result => result.timings.pendingReadJobs), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(timedOut.map(result => result.timings.lastReadStartedAt), [1000, 1100, 1200, 1300, 1400, 1500]);
+
+  releases[0]({ ok: true, data: {} });
   await tick();
-  bridge.invoke = async () => ({ ok: true, data: { session: { id: 'PRIVATE', projectPath: 'D:/PRIVATE', source: 'desktop' } } });
-  const recovered = await runNativeJob(bridge, { operation: 'session', sessionId: 'PRIVATE', expiresAt: Date.now() + 100 });
+  bridge.invoke = async () => ({ ok: true, data: { session: { id: 'healthy', projectPath: 'D:/healthy', source: 'desktop' } } });
+  const recovered = await runNativeJob(bridge, { operation: 'session', sessionId: 'healthy', expiresAt: Date.now() + 100 });
   assert.equal(recovered.status, 'session');
-  assert.equal(recovered.timings.pendingReadJobs, 0);
-  assert.doesNotMatch(JSON.stringify(recovered.timings), /PRIVATE|sessionId|projectPath/);
+  assert.equal(recovered.timings.pendingReadJobs, 5);
+  assert.doesNotMatch(JSON.stringify(recovered.timings), /healthy|sessionId|projectPath/);
+  for (const release of releases.slice(1)) release({ ok: true, data: {} });
+  await tick();
 });
 
 test('read-state metadata is available only to statistics and persists through the log sanitizer', async t => {

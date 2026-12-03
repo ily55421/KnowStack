@@ -79,7 +79,7 @@ function sanitize(record) {
     const since = num(record.since); const until = num(record.until);
     const lastReadStartedAt = record.lastReadStartedAt === undefined ? undefined : num(record.lastReadStartedAt);
     if (count === null || totalMs === null || failures === null || since === null || until === null ||
-        (record.pendingReadJobs !== undefined && (!Number.isInteger(record.pendingReadJobs) || record.pendingReadJobs < 0 || record.pendingReadJobs > 2)) ||
+        (record.pendingReadJobs !== undefined && (!Number.isSafeInteger(record.pendingReadJobs) || record.pendingReadJobs < 0)) ||
         (record.lastReadStartedAt !== undefined && lastReadStartedAt === null)) return null;
     return { kind: 'bridge', at, count, totalMs, failures, since, until, byKey,
       ...(record.pendingReadJobs !== undefined ? { pendingReadJobs: record.pendingReadJobs } : {}),

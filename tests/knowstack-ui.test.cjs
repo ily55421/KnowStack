@@ -102,7 +102,7 @@ test('poll and shared memory queue recover from a hung read or session job', asy
         return success({ memory: { content: '', entries: [] } });
       },
     };
-    // session 作业按 sessionId 分车道，read 作业按项目路径分车道；同车道第二个作业必须排队。
+    // 读取应可并发；超时只结束当前回执，底层迟到结果不能恢复作业。
     const jobs = [
       { id: 'first', operation, sessionId: 'hung', projectPath: 'D:/a', expiresAt: 1100 },
       operation === 'session'
@@ -118,23 +118,26 @@ test('poll and shared memory queue recover from a hung read or session job', asy
     }, bridge, { poll: true });
     try {
       await tick();
-      assert.deepEqual(invoked, [['session', 'hung']]);
+      const expectedInvoked = operation === 'session'
+        ? [['session', 'hung'], ['session', 'hung']]
+        : [['session', 'hung'], ['session', 'healthy'], ['groups', undefined], ['memory', undefined]];
+      assert.deepEqual(invoked, expectedInvoked, '同项目读取不应等待 Renderer 车道');
       assert.ok(r.calls.filter(x => x.method === 'next').length >= 2, '领取循环应持续消费后续作业');
-      assert.equal(reports.length, 0);
+      for (let i = 0; i < 5 && reports.length === 0; i++) await tick();
+      assert.deepEqual(reports, [['following', operation, undefined]]);
+
       t.mock.timers.tick(99);
       r.runTimers(0);
       await tick();
-      assert.equal(reports.length, 0);
-      assert.deepEqual(invoked, [['session', 'hung']], '同项目后续作业必须等待 Renderer 车道释放');
+      assert.deepEqual(reports, [['following', operation, undefined]]);
+      assert.deepEqual(invoked, expectedInvoked);
 
       t.mock.timers.tick(1);
       await tick();
       r.runTimers(0);
       await tick();
-      assert.deepEqual(reports, [['first', 'failed', 'EXPIRED_OR_UNLOADED'], ['following', operation, undefined]]);
-      assert.deepEqual(invoked, operation === 'session'
-        ? [['session', 'hung'], ['session', 'hung']]
-        : [['session', 'hung'], ['session', 'healthy'], ['groups', undefined], ['memory', undefined]]);
+      assert.deepEqual(reports, [['following', operation, undefined], ['first', 'failed', 'EXPIRED_OR_UNLOADED']]);
+      assert.deepEqual(invoked, expectedInvoked);
 
       t.mock.timers.setTime(1000); // 即使墙钟回拨，迟到的成功响应也不能继续作业。
       release(session('hung'));

@@ -8,7 +8,7 @@ import { createServiceMemoryAccess } from './service-memory-access.mjs';
 import { installMemoryEntry, MEMORY_CSS } from './memory-ui.mjs';
 import { makeOutdatedCard, makeOutdatedEntry, createReminderEditor, OUTDATED_CSS } from './outdated-ui.mjs';
 import { THEME_CSS } from './theme.mjs';
-const VERSION = '0.9.9';
+const VERSION = '0.9.19';
 // 领取失败后稍作等待；正常空队列由 next 的长轮询控制节奏。
 const POLL_RETRY_MS = 300;
 const h = React.createElement;
@@ -202,11 +202,30 @@ ${THEME_CSS}
         if (!job || state.stopped) break;
         state.activeJobs += 1;
         void (async () => {
+          let result;
           try {
-            const result = await memoryAccess.run(() => runNativeJob(globalThis.piDesktop, job, { isStopped: () => state.stopped, authorize: async job => (await call('authorize', { id: job.id })).allowed }), jobLane(job));
-            if (!state.stopped) await call('report', { id: job.id, result });
-          } catch { /* 不重放原生写入，也不暴露宿主的私有错误。 */ }
-          finally { state.activeJobs -= 1; schedule(0); }
+            const task = () => runNativeJob(globalThis.piDesktop, job, { isStopped: () => state.stopped, authorize: async job => {
+              const auth = await call('authorize', { id: job.id });
+              if (!auth?.allowed) throw Object.assign(new Error(auth?.errorCode || 'AUTHORIZATION_FAILED'), { code: auth?.errorCode || 'AUTHORIZATION_FAILED' });
+              return true;
+            } });
+            const readOnly = ['session', 'read'].includes(job.operation);
+            result = readOnly && !job.serial
+              ? await memoryAccess.runConcurrent(task)
+              : await memoryAccess.run(task, jobLane(job));
+          } catch (error) {
+            // 读取没有副作用：保留真实错误码回报，避免主服务空等到 30 秒才判超时。
+            // 写入既不重放也不伪造结果；但无论哪种作业都必须走到下面的 finally 释放名额。
+            if (['session', 'read'].includes(job.operation)) {
+              const code = /^[A-Z_]{1,64}$/.test(error?.code) ? error.code : 'RENDERER_JOB_FAILED';
+              result = { status: 'failed', saved: [], skipped: [], errorCode: code };
+            }
+          } finally {
+            state.activeJobs -= 1;
+            schedule(0);
+          }
+          // 回报放在 finally 之后：失败回执也必须送达，否则该作业会占着在途名额直到超时。
+          if (result && !state.stopped) await call('report', { id: job.id, result }).catch(() => {});
         })();
       }
     } catch { failed = true; /* 领取失败只重试领取，不重放作业。 */ }

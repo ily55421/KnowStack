@@ -142,157 +142,44 @@ test('settings retain focus, scroll and pending disabled controls across errors 
 test('settings keep unloaded switches disabled while showing loading and scan failures', async t => {
   const r = await rig(t, {loaded: false, projects: []});
   assert.ok(r.dialog.querySelectorAll('.ks-switch').every(node => node.disabled));
-  assert.equal(r.key('backend').disabled, true);
-  assert.equal(r.key('native-concurrency').disabled, true); assert.equal(r.key('native-timeout').disabled, true); assert.equal(r.key('native-options-save').disabled, true);
   assert.match(r.dialog.querySelector('.ks-empty').textContent, /正在扫描/);
-  r.emit({error: '宿主离线'}); assert.match(r.dialog.querySelector('.ks-empty').textContent, /尚未加载/);
+  const storage = r.dialog.querySelectorAll('p').find(node => node.id === 'knowstack-storage-path');
+  assert.ok(storage); assert.match(storage.textContent, /正在读取项目绑定/);
+  r.emit({error: '宿主离线'});
+  assert.match(r.dialog.querySelector('.ks-empty').textContent, /尚未加载/);
+  assert.match(storage.textContent, /存储位置未确认/);
   assert.equal(r.dialog.querySelector('.ks-error').textContent, '宿主离线');
   r.emit({loaded: true, error: '', projects: [{path: 'd:/a', name: '项目甲', autoSave: false, autoDelete: true}]});
   assert.equal(r.key('d:/a').disabled, false); assert.equal(r.dialog.querySelector('.ks-empty').hidden, true);
   assert.equal(r.dialog.querySelector('.ks-error').hidden, true);
-  assert.equal(r.key('backend').disabled, false);
-  assert.equal(r.key('native-concurrency').disabled, false); assert.equal(r.key('native-timeout').disabled, false); assert.equal(r.key('native-options-save').disabled, false);
+  assert.match(storage.textContent, /memory\.json/);
 });
 
-test('settings offer an accessible backend choice and show the current read-only Local Server URL', async t => {
-  const r = await rig(t), backend = r.key('backend'), box = r.dialog.querySelector('.ks-backend');
-  assert.equal(backend.tagName, 'select'); assert.equal(backend.disabled, false); assert.equal(backend.value, 'native');
-  assert.equal(box.querySelector('label').htmlFor, backend.id); assert.equal(box.querySelector('label').textContent, '记忆后端');
-  assert.deepEqual(backend.children.map(node => [node.value, node.textContent]),
-    [['native', 'PI 原生'], ['powercontext', 'PowerContext'], ['auto', '自动（优先 PowerContext）']]);
-  const descriptions = backend.getAttribute('aria-describedby').split(' ').map(id => box.children.find(node => node.id === id));
-  assert.ok(descriptions.every(Boolean));
-  assert.match(descriptions[0].textContent, /切换后端不会迁移已有记忆/);
-  assert.match(descriptions[1].textContent, /每个项目目录单独使用 pi-desktop\/workspace binding/);
-  assert.match(descriptions[1].textContent, /缺失时自动建立独立 Scope/);
-  assert.equal(box.querySelector('.ks-backend-url-input').value, 'http://127.0.0.1:18473');
-  assert.equal(box.querySelectorAll('input').length, 1);
-  backend.value = 'powercontext'; backend.fire('change'); assert.deepEqual(r.calls, [['backend', 'powercontext']]);
-  r.emit({backend: 'powercontext', powerContextBaseUrl: 'http://127.0.0.1:19473'});
-  assert.equal(backend.value, 'powercontext'); assert.equal(box.querySelector('.ks-backend-url-input').value, 'http://127.0.0.1:19473');
-  backend.value = 'native'; backend.fire('change'); assert.deepEqual(r.calls.at(-1), ['backend', 'native']);
+test('settings describe the per-project JSON file and expose no backend, server, sync or native controls', async t => {
+  const r = await rig(t);
+  const box = r.dialog.querySelector('.ks-storage');
+  assert.ok(box, '设置页必须有存储位置区块');
+  assert.equal(box.querySelector('.ks-native-heading').textContent, '记忆存储位置');
+  assert.match(box.textContent, /一个项目一个文件/);
+  assert.match(box.textContent, /不使用宿主数据库/);
+  const storage = r.dialog.querySelectorAll('p').find(node => node.id === 'knowstack-storage-path');
+  assert.equal(storage.getAttribute('role'), 'status');
+  assert.match(storage.textContent, /memory\.json/);
+  // 旧后端控件必须彻底消失，避免用户在已移除的后端之间切换。
+  for (const key of ['backend', 'server', 'server-save', 'sync', 'native-concurrency', 'native-timeout', 'native-options-save']) {
+    assert.equal(r.key(key), undefined, `不应再渲染 ${key} 控件`);
+  }
+  assert.equal(r.dialog.querySelectorAll('select').length, 0);
+  assert.equal(r.dialog.querySelectorAll('input').length, 0);
+  // 只保留项目开关与默认开关，点击仍然只触发项目/默认动作。
+  assert.ok(r.dialog.querySelectorAll('.ks-switch').length >= 3);
+  r.key('d:/a').click(); r.key('default').click();
+  assert.deepEqual(r.calls, [['project', 'd:/a', false, 'autoSave'], ['default', false, 'autoSave']]);
 });
 
-test('backend updates reuse controls and retain focus and scroll through saving, errors and recovery', async t => {
-  const r = await rig(t), backend = r.key('backend'), rows = r.dialog.querySelectorAll('.ks-project');
-  const created = r.doc.created; backend.focus(); r.body.scrollTop = 320;
-  r.emit({}); r.emit({backend: 'powercontext'});
-  assert.strictEqual(r.key('backend'), backend); assert.equal(r.doc.created, created);
-  assert.deepEqual(r.dialog.querySelectorAll('.ks-project'), rows); assert.strictEqual(r.doc.activeElement, backend);
-  r.emit({busy: true}); assert.equal(backend.disabled, true);
-  backend.fire('change'); assert.deepEqual(r.calls, []); assert.equal(r.dialog.querySelector('.ks-status').textContent, '正在保存…');
-  r.emit({error: '后端设置未能确认保存'});
-  assert.equal(r.dialog.querySelector('.ks-error').textContent, '后端设置未能确认保存'); assert.equal(r.body.scrollTop, 320);
-  r.emit({busy: false}); assert.strictEqual(r.doc.activeElement, backend); assert.equal(backend.disabled, false);
-  r.emit({error: '', message: '已保存', backend: 'native'});
-  assert.equal(backend.value, 'native'); assert.equal(r.dialog.querySelector('.ks-error').hidden, true);
-  assert.equal(r.dialog.querySelector('.ks-status').textContent, '已保存');
-  assert.equal(r.body.scrollTop, 320); assert.strictEqual(r.doc.activeElement, backend); assert.equal(r.doc.created, created);
-  let prevented = false; r.dialog.fire('keydown', {key: 'Tab', preventDefault() { prevented = true; }});
-  assert.equal(prevented, false); assert.strictEqual(r.doc.activeElement, backend);
-  const focusable = r.dialog.querySelectorAll('button:not(:disabled), select:not(:disabled), input:not(:disabled)');
-  assert.ok(focusable.includes(backend)); assert.strictEqual(focusable[1], backend);
-  r.key('close').focus(); r.dialog.fire('keydown', {key: 'Tab', shiftKey: true, preventDefault() { prevented = true; }});
-  assert.equal(prevented, true); assert.strictEqual(r.doc.activeElement, r.key('done'));
-});
-test('settings expose one-click sync that stays off until PowerContext is selected', async t => {
-  const r = await rig(t), sync = r.key('sync');
-  const status = r.dialog.querySelectorAll('p').find(node => node.id === 'knowstack-sync-status');
-  assert.ok(status, '设置页必须有同步状态行');
-  assert.equal(sync.textContent, '同步当前项目到 PowerContext');
-  assert.equal(sync.disabled, true);
-  assert.match(status.textContent, /切换到 PowerContext 后可把当前项目的 PI 原生记忆同步过去/);
-  r.emit({backend: 'powercontext'});
-  assert.equal(sync.disabled, false);
-  assert.match(status.textContent, /只新增缺失条目/);
-  sync.click(); await Promise.resolve();
-  assert.deepEqual(r.calls, [['sync']]);
-  r.emit({syncResult: {status: 'synced', added: 2, duplicates: 3, conflicts: 0, failed: 0, remaining: 0}});
-  assert.equal(status.textContent, '已同步：新增 2，已存在 3，同名冲突 0，失败 0');
-  r.emit({syncResult: {status: 'unverified', errorCode: 'BRIDGE_TIMEOUT', added: 20}});
-  assert.equal(status.textContent, '同步未完成：BRIDGE_TIMEOUT（已新增 20）');
-  r.emit({busy: true});
-  assert.equal(sync.disabled, true);
-  sync.click();
-  assert.deepEqual(r.calls, [['sync']]);
-});
-test('settings show the effective route for automatic mode and keep the chosen backend selected', async t => {
-  const r = await rig(t, {backend: 'auto'});
-  const backend = r.key('backend');
-  const route = r.dialog.querySelectorAll('p').find(node => node.id === 'knowstack-backend-route');
-  assert.ok(route, '设置页必须显示当前实际路由');
-  assert.equal(backend.value, 'auto');
-  assert.equal(route.textContent, '当前使用：PI 原生（PowerContext 不可达，已自动降级：POWERCONTEXT_UNAVAILABLE）。');
-  r.emit({route: 'powercontext'});
-  assert.equal(route.textContent, '当前使用：PowerContext（自动检测正常）。');
-  assert.equal(r.key('sync').disabled, false);
-  r.emit({route: 'auto-fallback', fallbackReason: 'POWERCONTEXT_TIMEOUT'});
-  assert.equal(route.textContent, '当前使用：PI 原生（PowerContext 不可达，已自动降级：POWERCONTEXT_TIMEOUT）。');
-  assert.equal(r.key('sync').disabled, true);
-  assert.match(r.dialog.querySelectorAll('p').find(node => node.id === 'knowstack-sync-status').textContent, /已降级到 PI 原生/);
-  r.emit({busy: true}); backend.fire('change');
-  assert.deepEqual(r.calls, []);
-});
-
-// 地址可编辑，保存时交由主进程做回环地址校验；输入过程中刷新不得覆盖正在编辑的值。
-test('settings allow correcting the Local Server URL and save it explicitly', async t => {
-  const r = await rig(t), input = r.key('server'), save = r.key('server-save');
-  const {SETTINGS_CSS} = await modules;
-  assert.match(SETTINGS_CSS, /ks-backend-url-input[^}]*var\(--ds-bg-elevated-opaque/);
-  assert.match(SETTINGS_CSS, /ks-backend-url-input[^}]*var\(--ds-text-primary/);
-  assert.match(SETTINGS_CSS, /ks-backend-select\{[^}]*var\(--ds-bg-elevated-opaque/);
-  assert.match(SETTINGS_CSS, /ks-backend-select option\{[^}]*var\(--ds-text-primary/);
-  assert.ok(input && save);
-  assert.equal(input.value, 'http://127.0.0.1:18473');
-  input.focus(); input.value = 'http://127.0.0.1:18481';
-  r.emit({backend: 'auto', route: 'auto-fallback'});
-  assert.equal(input.value, 'http://127.0.0.1:18481', '定时刷新不能覆盖正在输入的地址');
-  save.click(); await Promise.resolve();
-  assert.deepEqual(r.calls, [['server', 'http://127.0.0.1:18481']]);
-  r.emit({busy: true}); assert.equal(save.disabled, true); save.click();
-  assert.deepEqual(r.calls, [['server', 'http://127.0.0.1:18481']]);
-});
-
-test('settings show native scheduling defaults and save seconds as milliseconds without losing edit focus', async t => {
-  const r = await rig(t), concurrency = r.key('native-concurrency'), timeout = r.key('native-timeout'), save = r.key('native-options-save');
-  const {SETTINGS_CSS} = await modules, box = r.dialog.querySelector('.ks-native-options');
-  assert.ok(box); assert.equal(box.querySelector('.ks-native-heading').textContent, '原生记忆调度');
-  assert.equal(concurrency.type, 'number'); assert.equal(concurrency.getAttribute('min'), '1'); assert.equal(concurrency.getAttribute('max'), '4'); assert.equal(concurrency.getAttribute('step'), '1');
-  assert.equal(timeout.type, 'number'); assert.equal(timeout.getAttribute('min'), '5'); assert.equal(timeout.getAttribute('max'), '60'); assert.equal(timeout.readOnly, true);
-  assert.equal(concurrency.value, '2'); assert.equal(timeout.value, '30'); assert.equal(save.textContent, '保存');
-  assert.match(SETTINGS_CSS, /ks-native-input[^}]*var\(--ds-bg-elevated-opaque/);
-  assert.match(SETTINGS_CSS, /ks-native-input:focus-visible/);
-  const focusable = r.dialog.querySelectorAll('button:not(:disabled), select:not(:disabled), input:not(:disabled)');
-  assert.ok(focusable.includes(concurrency)); assert.ok(focusable.includes(timeout));
-  concurrency.focus(); concurrency.value = '4'; timeout.focus(); timeout.value = '45'; r.body.scrollTop = 240;
-  r.emit({nativeConcurrency: 3, nativeReadTimeout: 20000});
-  assert.equal(concurrency.value, '3', '定时刷新应将未编辑的并发数恢复为已保存值'); assert.equal(timeout.value, '45', '定时刷新不能覆盖正在编辑的超时');
-  assert.strictEqual(r.doc.activeElement, timeout); assert.equal(r.body.scrollTop, 240);
-  save.focus(); save.click(); await Promise.resolve();
-  assert.deepEqual(r.calls.at(-1), ['native-options', {nativeConcurrency: 3, nativeReadTimeout: 45000}]);
-  const count = r.calls.length; r.emit({busy: true});
-  assert.equal(concurrency.disabled, true); assert.equal(timeout.disabled, true); assert.equal(save.disabled, true);
-  save.click(); assert.equal(r.calls.length, count);
-  r.emit({busy: false, nativeConcurrency: 4, nativeReadTimeout: 45000, message: '已保存'});
-  assert.strictEqual(r.doc.activeElement, save); assert.equal(r.body.scrollTop, 240);
-  assert.equal(concurrency.value, '4'); assert.equal(timeout.value, '45');
-});
-
-test('settings pass invalid native option values to the server and never claim local success', async t => {
-  const r = await rig(t), concurrency = r.key('native-concurrency'), timeout = r.key('native-timeout'), save = r.key('native-options-save');
-  const status = r.dialog.querySelector('.ks-status'), error = r.dialog.querySelector('.ks-error');
-  r.failNativeOptions(true); concurrency.value = '9'; timeout.value = '61'; save.focus(); save.click(); await Promise.resolve();
-  assert.deepEqual(r.calls, [['native-options', {nativeConcurrency: 9, nativeReadTimeout: 61000}]]);
-  assert.notEqual(status.textContent, '已保存');
-  r.emit({busy: true, error: '', message: ''}); assert.equal(status.textContent, '正在保存…');
-  r.emit({busy: false, error: '设置未能确认保存。请刷新核对后再操作。', message: ''});
-  assert.equal(error.textContent, '设置未能确认保存。请刷新核对后再操作。');
-  assert.equal(status.textContent, '设置即时保存 · 项目列表自动同步');
-  assert.equal(concurrency.value, '2'); assert.equal(timeout.value, '30');
-});
 test('settings display the loaded plugin version so stale UI is identifiable', async t => {
-  const r = await rig(t, {}, '0.9.8');
+  const r = await rig(t, {}, '0.9.18');
   const badge = r.dialog.querySelector('.ks-version');
   assert.ok(badge);
-  assert.equal(badge.textContent, '0.9.8');
+  assert.equal(badge.textContent, '0.9.18');
 });

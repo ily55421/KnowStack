@@ -2,7 +2,16 @@
 const crypto = require('node:crypto');
 const manifest = require('./manifest.json');
 const { createOutdatedReports } = require('./outdated-reports.js');
-const { safeUrl } = require('./powercontext-backend.js');
+// PowerContext 已退出运行路径；保留一个纯函数仅供旧设置接口校验，避免加载已废弃模块。
+const safeUrl = value => {
+  const raw = typeof value === 'string' && value.trim() ? value.trim() : 'http://127.0.0.1:18473';
+  let url;
+  try { url = new URL(raw); } catch { throw Object.assign(new Error('POWERCONTEXT_INVALID_URL'), { code: 'POWERCONTEXT_INVALID_URL' }); }
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(url.hostname) || !url.port || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw Object.assign(new Error('POWERCONTEXT_INVALID_URL'), { code: 'POWERCONTEXT_INVALID_URL' });
+  }
+  return `http://${url.hostname}:${url.port}`;
+};
 const memoryRules = import('./memory-rules.mjs');
 const copy = value => JSON.parse(JSON.stringify(value));
 const hash = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -49,14 +58,20 @@ async function mutationItems(items, operation) {
 }
 const validNativeConcurrency = value => Number.isInteger(value) && value >= 1 && value <= 4;
 const validNativeReadTimeout = value => Number.isInteger(value) && value >= 5000 && value <= 60000;
-function createService({ getSession, getSettings, setSettings, powerContext = null, now = Date.now, rpcTimeout = 30000, readTimeout = 30000, queueTimeout = 30000, nativeConcurrency = 2, log = null, routeCheckMs = 10000 }) {
+// 读取并发上限只用于给宿主 IPC 背压：读取之间不互相排斥、同项目可并行，超过上限在队列等待而不是失败。
+const DEFAULT_READ_CONCURRENCY = 2;
+const QUEUE_LIMIT = 64;
+// 会话检查只读且轻量，单独限额：读取卡住时面板仍能刷新，不会一起失去响应。
+const SESSION_CONCURRENCY = 2;
+function createService({ getSession, getSettings, setSettings, powerContext = null, jsonFile = null, forceBackend = null, now = Date.now, rpcTimeout = 30000, readTimeout = 60000, queueTimeout = 30000, nativeConcurrency = 2, readConcurrency = DEFAULT_READ_CONCURRENCY, log = null, routeCheckMs = 10000 }) {
   const bases = new Map(); const records = new Map(); const requests = new Map();
   const jobs = new Map(); const blocked = new Set();
   const sessionChecks = new Map(); const modeReads = new Map();
   const nextWaiters = new Set();
   const wakeNext = () => { for (const wake of [...nextWaiters]) wake(); };
   const defaultConcurrency = validNativeConcurrency(nativeConcurrency) ? nativeConcurrency : 2;
-  const defaultReadTimeout = Number.isFinite(readTimeout) && readTimeout > 0 ? Math.round(readTimeout) : 30000;
+  const defaultReadConcurrency = Number.isInteger(readConcurrency) && readConcurrency >= 1 && readConcurrency <= 8 ? readConcurrency : DEFAULT_READ_CONCURRENCY;
+  const defaultReadTimeout = Number.isFinite(readTimeout) && readTimeout > 0 ? Math.round(readTimeout) : 60000;
   const defaultQueueTimeout = Number.isFinite(queueTimeout) && queueTimeout > 0 ? Math.round(queueTimeout) : 30000;
   const jobLanes = job => {
     if (job.operation === 'session') return new Set([`session:${job.sessionId}`]);
@@ -67,20 +82,28 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
     return lanes;
   };
   const activeJobs = () => [...jobs.values()].filter(pending => pending.claimed);
-  const canClaim = (pending, concurrency) => {
+  const activeWrites = () => activeJobs().filter(pending => isWrite(pending.job.operation));
+  const canClaim = (pending, concurrency, readConcurrency) => {
     if (pending.claimed) return false;
     const active = activeJobs();
     if (active.some(item => item.job.serial)) return false;
     if (pending.job.serial) {
       if (active.length) return false;
-    } else {
-      if ([...jobs.values()].some(item => !item.claimed && item.job.serial)) return false;
-      if (active.length >= concurrency) return false;
+    } else if ([...jobs.values()].some(item => !item.claimed && item.job.serial)) return false;
+    // 会话检查单独限额，不占读取槽。
+    if (pending.job.operation === 'session') {
+      return active.filter(item => item.job.operation === 'session').length < SESSION_CONCURRENCY;
     }
+    // 读取之间互不排斥，也不占写入并发槽；只受在途读取上限约束，超出上限留在队列等待而不是失败。
+    if (!isWrite(pending.job.operation)) {
+      return active.filter(item => !isWrite(item.job.operation) && item.job.operation !== 'session').length < readConcurrency;
+    }
+    const writes = active.filter(item => isWrite(item.job.operation));
+    if (writes.length >= concurrency) return false;
     const lanes = jobLanes(pending.job);
-    return !active.some(item => [...jobLanes(item.job)].some(lane => lanes.has(lane)));
+    return !writes.some(item => [...jobLanes(item.job)].some(lane => lanes.has(lane)));
   };
-  const hasClaimable = concurrency => [...jobs.values()].some(pending => canClaim(pending, concurrency));
+  const hasClaimable = (concurrency, readConcurrency) => [...jobs.values()].some(pending => canClaim(pending, concurrency, readConcurrency));
   const waitForNext = waitMs => new Promise(resolve => {
     const done = () => { clearTimeout(timer); nextWaiters.delete(done); resolve(); };
     const timer = setTimeout(done, waitMs);
@@ -107,7 +130,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
     while (timings.length > TIMING_LIMIT) timings.shift();
     const readCount = snapshot.pendingReadJobs;
     const readStartedAt = snapshot.lastReadStartedAt;
-    if (Number.isInteger(readCount) && readCount >= 0 && readCount <= 4 && Number.isFinite(readStartedAt) && readStartedAt >= 0) {
+    if (Number.isSafeInteger(readCount) && readCount >= 0 && Number.isFinite(readStartedAt) && readStartedAt >= 0) {
       nativeReadState.pendingReadJobs = readCount;
       nativeReadState.lastReadStartedAt = readStartedAt;
       nativeReadState.observedAt = now();
@@ -142,20 +165,22 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
   const safeCode = error => /^[A-Z_]{1,64}$/.test(error?.code) ? error.code : 'POWERCONTEXT_OPERATION_FAILED';
   const failure = code => Object.assign(new Error(code), { code });
   const autoUnavailable = error => ['POWERCONTEXT_UNAVAILABLE', 'POWERCONTEXT_TIMEOUT'].includes(error?.code);
-  let nativeOptionsState = { concurrency: defaultConcurrency, readTimeout: defaultReadTimeout };
+  let nativeOptionsState = { concurrency: defaultConcurrency, readConcurrency: defaultReadConcurrency, readTimeout: defaultReadTimeout };
   const nativeOptions = () => nativeOptionsState;
   async function backendInfo() {
     const current = await getSettings();
-    const configured = current?.storageBackend ?? 'auto';
-    if (!['native', 'powercontext', 'auto'].includes(configured)) throw failure('INVALID_BACKEND');
+    // 生产入口强制 json-file；旧设置里的 native/powercontext/auto 不再有运行时效果。
+    const configured = forceBackend ?? current?.storageBackend ?? 'auto';
+    if (!['native', 'powercontext', 'auto', 'json-file'].includes(configured)) throw failure('INVALID_BACKEND');
     nativeOptionsState = {
       concurrency: validNativeConcurrency(current?.nativeConcurrency) ? current.nativeConcurrency : defaultConcurrency,
+      readConcurrency: Number.isInteger(current?.nativeReadConcurrency) && current.nativeReadConcurrency >= 1 && current.nativeReadConcurrency <= 8
+        ? current.nativeReadConcurrency : defaultReadConcurrency,
       readTimeout: validNativeReadTimeout(current?.nativeReadTimeout) ? current.nativeReadTimeout : defaultReadTimeout,
     };
     const rawBase = current?.powerContextBaseUrl;
-    const powerContextBaseUrl = configured === 'native'
+    const powerContextBaseUrl = configured === 'json-file' ? '' : configured === 'native'
       ? (typeof rawBase === 'string' ? rawBase : 'http://127.0.0.1:18473') : safeUrl(rawBase);
-    // 显式 powercontext 不降级；auto 先走正式 PowerContext 路径，失败由 readConfigured 确认后降级。
     let backend = configured === 'auto' ? 'powercontext' : configured, fallbackReason = null;
     if (configured === 'auto') {
       if (!powerContext) { backend = 'native'; fallbackReason = 'POWERCONTEXT_UNAVAILABLE'; }
@@ -163,9 +188,9 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
         backend = autoDecision.backend; fallbackReason = autoDecision.reason;
       }
     }
+    if (backend === 'json-file' && !jsonFile) throw failure('JSON_FILE_UNAVAILABLE');
     const route = configured === 'auto' ? (backend === 'powercontext' ? 'auto' : 'auto-fallback') : configured;
-    // 路由变化等同于后端变化：旧的读取凭证、待审批候选和写保护标记必须全部失效。
-    const signature = JSON.stringify([configured, configured === 'native' ? '' : powerContextBaseUrl, backend]);
+    const signature = JSON.stringify([configured, configured === 'native' || configured === 'json-file' ? '' : powerContextBaseUrl, backend]);
     if (signature !== backendSignature) {
       backendSignature = signature; backendEpoch++; bases.clear();
       for (const record of records.values()) if (record.status === 'awaiting_review') {
@@ -173,13 +198,23 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
       }
     }
     return { backend, configuredBackend: configured, route, ...(fallbackReason ? { fallbackReason } : {}),
-      powerContextBaseUrl, storageKey: hash(`${signature}:${backendEpoch}`), nativeConcurrency: nativeOptionsState.concurrency, nativeReadTimeout: nativeOptionsState.readTimeout };
+      powerContextBaseUrl, storageKey: hash(`${signature}:${backendEpoch}`), nativeConcurrency: nativeOptionsState.concurrency,
+      nativeReadConcurrency: nativeOptionsState.readConcurrency, nativeReadTimeout: nativeOptionsState.readTimeout };
   }
-  const selectedBackend = async () => {
-    const info = await backendInfo();
-    if (info.backend === 'powercontext' && !powerContext) throw failure('POWERCONTEXT_UNAVAILABLE');
-    return info.backend === 'powercontext' ? powerContext : null;
+  // 按 kind 解析后端对象：powercontext / json-file 走对象，native 返回 null 继续走宿主 rpc。
+  const backendObject = info => {
+    if (info.backend === 'powercontext') {
+      if (!powerContext) throw failure('POWERCONTEXT_UNAVAILABLE');
+      return powerContext;
+    }
+    if (info.backend === 'json-file') {
+      if (!jsonFile) throw failure('JSON_FILE_UNAVAILABLE');
+      return jsonFile;
+    }
+    return null;
   };
+  const backendKind = backend => (backend === jsonFile ? 'json-file' : 'powercontext');
+  const selectedBackend = async () => backendObject(await backendInfo());
   // 后台每 10 秒释放旧的降级结论；下一次真实读写会重新尝试 PowerContext，成功即恢复。
   // 不在后台单独发健康请求，避免宿主 GET 探测与正式 API 行为不一致。
   let routingTimer = null;
@@ -187,19 +222,25 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
     routingTimer = setInterval(() => { if (active) autoDecision = null; }, routeCheckMs);
     routingTimer.unref?.();
   }
-  const basisKey = basis => basis?.binding?.kind === 'powercontext'
-    ? `powercontext:${basis.binding.baseUrl}:${basis.scopeId}`
-    : basis?.binding?.identity ?? basis?.projectPath ?? '';
+  const basisKey = basis => {
+    if (basis?.binding?.kind === 'powercontext') return `powercontext:${basis.binding.baseUrl}:${basis.scopeId}`;
+    if (basis?.binding?.kind === 'json-file') return `json-file:${basis.binding.identity}`;
+    return basis?.binding?.identity ?? basis?.projectPath ?? '';
+  };
   const sameOwner = (a, b) => pathKey(a.projectPath) === pathKey(b.projectPath) &&
     pathKey(a.projectDirectory || a.projectPath) === pathKey(b.projectDirectory || b.projectPath) &&
     a.projectGroupId === b.projectGroupId && a.projectRoot === b.projectRoot && a.projectGroupLegacy === b.projectGroupLegacy;
   async function readConfigured(owner, extra = {}) {
     try {
       const info = await backendInfo();
-      if (info.backend === 'powercontext' && !powerContext) throw failure('POWERCONTEXT_UNAVAILABLE');
-      const backend = info.backend === 'powercontext' ? powerContext : null;
+      const backend = backendObject(info);
       const signature = backendSignature, epoch = backendEpoch;
-      if (extra.binding && (extra.binding.kind === 'powercontext') !== !!backend) return errorResult('BACKEND_CHANGED');
+      // 只对对象型后端严格比对 kind：native 的 binding.kind 由宿主决定，不能假设它等于 'native'。
+      if (extra.binding) {
+        const declared = extra.binding.kind === 'powercontext' || extra.binding.kind === 'json-file' ? extra.binding.kind : null;
+        const expected = backend ? backendKind(backend) : null;
+        if (declared !== expected) return errorResult('BACKEND_CHANGED');
+      }
       const guard = backend ? async () => {
         if (!active) throw failure('PLUGIN_UNLOADED');
         await selectedBackend();
@@ -243,7 +284,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
         if (basis.backendSignature !== backendSignature || basis.backendEpoch !== backendEpoch) throw failure('BACKEND_CHANGED');
       };
       try { await guard(); return await work({ guard }); }
-      catch (error) { if (error?.powerContextAttempted) blocked.add(basisKey(basis)); throw error; }
+      catch (error) { if (error?.powerContextAttempted || error?.writeAttempted) blocked.add(basisKey(basis)); throw error; }
     };
     const pending = powerTail.then(execute, execute);
     powerTail = pending.catch(() => {});
@@ -331,14 +372,15 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
   };
   function rpc(operation, owner, extra = {}) {
     if (!active || !ready) return Promise.resolve(errorResult('RENDERER_NOT_READY'));
-    if (jobs.size >= 8) return Promise.resolve(errorResult('QUEUE_FULL'));
+    if (jobs.size >= QUEUE_LIMIT) return Promise.resolve(errorResult('QUEUE_FULL'));
+    if (isWrite(operation) && [...jobs.values()].filter(pending => isWrite(pending.job.operation)).length >= 8) return Promise.resolve(errorResult('QUEUE_FULL'));
     const id = crypto.randomUUID();
     const queuedAt = now();
     const write = isWrite(operation);
     // 写入仍保留 30 秒总预算；原生读取的排队与执行分别计时。
     const queueBudget = write ? rpcTimeout : defaultQueueTimeout;
     return new Promise(resolve => {
-      const job = { id, lease, operation, ...owner, ...extra, ...(write ? { backendEpoch } : {}), queueExpiresAt: queuedAt + queueBudget };
+      const job = { id, lease, operation, ...owner, ...extra, ...(write ? { backendEpoch, backendSignature } : {}), queueExpiresAt: queuedAt + queueBudget };
       let settled = false;
       const pending = { job, claimed: false, claimedAt: null, settled: false, timer: null,
         resolve(value, claimedAt = null) {
@@ -359,7 +401,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
     catch (error) { return { ...errorResult(/^[A-Z_]{1,64}$/.test(error.code) ? error.code : 'SESSION_CHECK_FAILED'), ...(error.step ? { errorStep: error.step } : {}) }; }
     const result = await readConfigured(owner);
     if (result.status !== 'read') return result;
-    const backend = result.binding.kind === 'powercontext' ? 'powercontext' : 'native';
+    const backend = result.binding.kind === 'json-file' ? 'json-file' : (result.binding.kind === 'powercontext' ? 'powercontext' : 'native');
     if (bases.size >= 128) bases.delete(bases.keys().next().value);
     const readToken = crypto.randomUUID();
     bases.set(readToken, { ...owner, backend, backendSignature, backendEpoch, scopeId: result.scopeId, refs: result.refs,
@@ -388,12 +430,14 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
     if (blocked.has(targetKey)) {
       record.status = 'unverified'; record.result = errorResult('PREVIOUS_WRITE_UNVERIFIED', 'unverified'); return view(record);
     }
-    if (record.backend === 'powercontext' && powerContext) {
+    // 对象型后端（powercontext / json-file）共用同一套串行写与写保护；native 仍走宿主 rpc。
+    const target = record.backend === 'json-file' ? jsonFile : (record.backend === 'powercontext' ? powerContext : null);
+    if (target) {
       try {
-        const result = await powerWrite(current, record.basis, 'append', options => powerContext.append(current, record.basis, record.items, options), automatic);
+        const result = await powerWrite(current, record.basis, 'append', options => target.append(current, record.basis, record.items, options), automatic);
         record.status = 'saved'; record.result = { saved: result.saved, skipped: record.skipped };
       } catch (error) {
-        record.status = error?.powerContextAttempted ? 'unverified' : 'failed';
+        record.status = (error?.powerContextAttempted || error?.writeAttempted) ? 'unverified' : 'failed';
         record.result = errorResult(safeCode(error), record.status);
         if (record.status === 'unverified') blocked.add(targetKey);
       }
@@ -420,7 +464,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
     if (!items.length) return { status: 'skipped', saved: [], skipped: [] };
     const owner = await session(context);
     const backend = await selectedBackend();
-    const backendName = backend ? 'powercontext' : 'native';
+    const backendName = backend ? backendKind(backend) : 'native';
     const requestKey = hash(JSON.stringify([backendSignature, backendEpoch, pathKey(owner.projectPath), owner.projectGroupId, owner.sessionId, owner.turnId, items]));
     const prior = records.get(requests.get(requestKey));
     const basis = bases.get(args?.readToken);
@@ -451,7 +495,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
     const items = await mutationItems(args?.items, operation);
     const owner = await session(context);
     const backend = await selectedBackend();
-    const backendName = backend ? 'powercontext' : 'native';
+    const backendName = backend ? backendKind(backend) : 'native';
     const basis = bases.get(args?.readToken);
     if (!basis || basis.backend !== backendName || basis.expiresAt <= now() || basis.sessionId !== owner.sessionId || basis.turnId !== owner.turnId || pathKey(basis.projectPath) !== pathKey(owner.projectPath)) throw new Error('Read current configured project memory in this session and turn before changing it');
     if (items.some(i => !basis.entries.some(e => e.id === i.memoryId))) throw new Error('Memory ID not in current read');
@@ -473,7 +517,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
         record.status = operation === 'update' ? 'updated' : 'deleted';
         record.result = operation === 'update' ? { updated: result.changed, saved: [], skipped: [] } : { deleted: result.changed, saved: [], skipped: [] };
       } catch (error) {
-        record.status = error?.powerContextAttempted ? 'unverified' : 'failed';
+        record.status = (error?.powerContextAttempted || error?.writeAttempted) ? 'unverified' : 'failed';
         record.result = errorResult(safeCode(error), record.status);
         if (record.status === 'unverified') blocked.add(targetKey);
       }
@@ -527,7 +571,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
             added += chunk.length; remaining -= chunk.length;
             basis = { ...basis, entries: result.after.entries, stamp: result.after.stamp, refs: result.after.refs ?? basis.refs };
           } catch (error) {
-            if (error?.powerContextAttempted) {
+            if (error?.powerContextAttempted || error?.writeAttempted) {
               blocked.add(basisKey(basis));
               return { status: 'unverified', errorCode: safeCode(error), added, duplicates: plan.duplicates.length,
                 conflicts: plan.conflicts.length, failed, remaining: remaining - chunk.length };
@@ -553,7 +597,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
       return { ...result, revision: hash(basis.stamp), project: { key: `${basis.binding.kind}:${basis.binding.identity}`, name: basis.binding.name || basis.projectPath.split(/[\\/]/).at(-1), path: pathKey(basis.projectPath), paths: [pathKey(basis.projectPath)] } };
     }
     if (args.action !== 'save' || !Array.isArray(args.entries)) throw new Error('Invalid editor action');
-    const owner = await session(context); const backend = await selectedBackend(); const backendName = backend ? 'powercontext' : 'native'; const basis = bases.get(args.readToken);
+    const owner = await session(context); const backend = await selectedBackend(); const backendName = backend ? backendKind(backend) : 'native'; const basis = bases.get(args.readToken);
     if (!basis || basis.backend !== backendName || basis.sessionId !== owner.sessionId || basis.turnId !== owner.turnId || pathKey(basis.projectPath) !== pathKey(owner.projectPath)) return errorResult('STALE_BASIS');
     if (basis.expiresAt <= now()) { bases.delete(args.readToken); return errorResult('READ_TOKEN_EXPIRED'); }
     const targetKey = basisKey(basis);
@@ -567,7 +611,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
         const result = await powerWrite(owner, basis, 'replace', options => backend.replace(owner, basis, entries, options));
         return { status: 'replaced', entries: result.after.entries, stamp: result.after.stamp, saved: [], skipped: [] };
       } catch (error) {
-        const status = error?.powerContextAttempted ? 'unverified' : 'failed';
+        const status = (error?.powerContextAttempted || error?.writeAttempted) ? 'unverified' : 'failed';
         if (status === 'unverified') blocked.add(targetKey);
         return errorResult(safeCode(error), status);
       }
@@ -595,20 +639,28 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
     if (args.lease !== lease || !active) throw new Error('Renderer lease expired');
     if (method === 'authorize') {
       const pending = jobs.get(args.id);
+      if (!pending?.claimed) return { allowed: false, errorCode: 'JOB_NOT_CLAIMED' };
       await backendInfo();
-      return { allowed: !!pending?.claimed && pending.job.backendSignature === backendSignature && pending.job.backendEpoch === backendEpoch &&
-        (pending.job.operation !== 'delete' || (await settings(pending.job.projectPath)).autoDelete === true) &&
-        (!pending.job.automatic || (await settings(pending.job.projectPath)).autoSave === true) };
+      if (pending.job.backendSignature !== backendSignature || pending.job.backendEpoch !== backendEpoch) return { allowed: false, errorCode: 'BACKEND_CHANGED' };
+      if (pending.job.operation === 'delete') {
+        const mode = await settings(pending.job.projectPath);
+        if (!mode.autoDelete) return { allowed: false, errorCode: 'AUTO_DELETE_DISABLED' };
+      }
+      if (pending.job.automatic) {
+        const mode = await settings(pending.job.projectPath);
+        if (!mode.autoSave) return { allowed: false, errorCode: 'AUTO_SAVE_DISABLED' };
+      }
+      return { allowed: true };
     }
     if (method === 'next') {
       poll.calls += 1;
       const waitMs = Number.isFinite(args.waitMs) ? Math.min(1000, Math.max(0, args.waitMs)) : 0;
       let options = nativeOptions();
-      if (!hasClaimable(options.concurrency) && waitMs && nextWaiters.size < 8) await waitForNext(waitMs);
+      if (!hasClaimable(options.concurrency, options.readConcurrency) && waitMs && nextWaiters.size < 8) await waitForNext(waitMs);
       if (!active || args.lease !== lease) return null;
       options = nativeOptions();
       for (const pending of jobs.values()) {
-        if (!canClaim(pending, options.concurrency)) continue;
+        if (!canClaim(pending, options.concurrency, options.readConcurrency)) continue;
         // 在第一次异步检查前占用，避免两个 Renderer 同时领取同一绑定。
         clearTimeout(pending.timer);
         pending.claimed = true;
@@ -618,24 +670,14 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
         const remaining = pending.job.expiresAt - now();
         if (remaining <= 0) { expirePending(pending); continue; }
         pending.timer = setTimeout(() => expirePending(pending), remaining);
-        if (write) {
-          await backendInfo();
-          if (pending.settled) continue;
-          if (pending.job.backendSignature !== backendSignature || pending.job.backendEpoch !== backendEpoch) {
-            settlePending(pending, errorResult('BACKEND_CHANGED')); continue;
-          }
+        if (write && (pending.job.backendSignature !== backendSignature || pending.job.backendEpoch !== backendEpoch)) {
+          settlePending(pending, errorResult('BACKEND_CHANGED')); continue;
         }
         if (write && blocked.has(pending.job.binding?.identity)) {
           settlePending(pending, errorResult('PREVIOUS_WRITE_UNVERIFIED', 'unverified')); continue;
         }
-        if (pending.job.operation === 'delete' && !(await settings(pending.job.projectPath)).autoDelete) {
-          if (!pending.settled) settlePending(pending, errorResult('AUTO_DELETE_DISABLED'));
-          continue;
-        }
-        if (pending.job.operation === 'append' && pending.job.automatic && !(await settings(pending.job.projectPath)).autoSave) {
-          if (!pending.settled) settlePending(pending, errorResult('AUTO_SAVE_DISABLED'));
-          continue;
-        }
+        // 领取阶段不做任何异步等待：权限/开关由 Renderer 在写入前调用 authorize。
+        // 否则 getSettings 一旦挂住，next 永不返回，整个作业泵停摆。
         if (pending.settled || !jobs.has(pending.job.id)) continue;
         if (pending.job.expiresAt <= now()) { expirePending(pending); continue; }
         poll.claimed += 1;
@@ -670,7 +712,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
       if (args.action !== 'set' || typeof setSettings !== 'function') throw new Error('Invalid backend action');
       const patch = {};
       if (args.backend !== undefined) {
-        if (!['native', 'powercontext', 'auto'].includes(args.backend)) throw new Error('Invalid backend action');
+        if (!['native', 'powercontext', 'auto', 'json-file'].includes(args.backend)) throw new Error('Invalid backend action');
         patch.storageBackend = args.backend;
       }
       if (args.powerContextBaseUrl !== undefined) patch.powerContextBaseUrl = safeUrl(args.powerContextBaseUrl);
@@ -709,7 +751,7 @@ function createService({ getSession, getSettings, setSettings, powerContext = nu
       return { timings: [...stored.filter(r => r.kind === 'bridge').map(r => ({ count: r.count, totalMs: r.totalMs, failures: r.failures, byKey: r.byKey.map(a => ({ ...a })), since: r.since, until: r.until,
           ...(Number.isInteger(r.pendingReadJobs) ? { pendingReadJobs: r.pendingReadJobs } : {}), ...(Number.isFinite(r.lastReadStartedAt) ? { lastReadStartedAt: r.lastReadStartedAt } : {}) })), ...copy(timings)],
         waits: [...stored.filter(r => r.kind === 'wait').map(({ kind, at, ...wait }) => wait), ...copy(waits)],
-        jobs: jobs.size, activeJobs: activeJobs().length, nativeConcurrency: nativeOptions().concurrency, nativeReadTimeout: nativeOptions().readTimeout, blocked: blocked.size, poll: { ...poll }, readState: { ...nativeReadState }, log: log && typeof log.status === 'function' ? log.status() : null };
+        jobs: jobs.size, activeJobs: activeJobs().length, activeReads: activeJobs().filter(pending => !isWrite(pending.job.operation)).length, activeWrites: activeWrites().length, nativeConcurrency: nativeOptions().concurrency, nativeReadConcurrency: nativeOptions().readConcurrency, nativeReadTimeout: nativeOptions().readTimeout, blocked: blocked.size, poll: { ...poll }, readState: { ...nativeReadState }, log: log && typeof log.status === 'function' ? log.status() : null };
     }
     if (method === 'outdated') return outdated.review(args);
     throw new Error('Unknown KnowStack renderer method');

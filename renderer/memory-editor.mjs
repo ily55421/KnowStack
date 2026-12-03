@@ -38,6 +38,11 @@ export const MEMORY_ERRORS = {
   NONCANONICAL_MEMORY: '记忆结构无法安全保留，请使用宿主原生记忆界面处理。',
   INVALID_MEMORY: '宿主返回了无效记忆，未修改内容。',
   INVALID_ENTRIES: '每条记忆须有正文；新增或修改的标题为 1–24 字、正文为 1–300 字，标题不能换行，也不能包含凭据。',
+  JSON_FILE_OUTSIDE_WORKSPACE: '插件的文件授权只覆盖当前工作区，读取不到该项目目录下的 .knowstack/memory.json。请把该项目切换为当前工作区后重新打开面板；未修改任何记忆。',
+  JSON_FILE_READ_FAILED: '读取 .knowstack/memory.json 失败，未把文件当作空记忆。请检查文件与授权后重新读取。',
+  JSON_FILE_INVALID: '.knowstack/memory.json 内容无效，已停止读写以免覆盖。请修复或恢复该文件。',
+  JSON_FILE_UNAVAILABLE: '插件缺少 .knowstack 目录的读写授权，请重新授权后重载插件。',
+  PREVIOUS_WRITE_UNVERIFIED_JSON: '此前写入结果待确认，已停止后续写入。请核对 .knowstack/memory.json。',
   REMINDER_CHANGED: '提醒对应的记忆或项目已变化，请关闭此窗口并重新检查。未定位或修改其他条目。',
   UNLOADED: '插件已卸载，请重新打开。',
 };
@@ -56,6 +61,11 @@ export function createMemoryAccess(bridge) {
     } else tail = next;
     return pending;
   };
+  // 主服务已对读取做在途上限与排队管理；Renderer 不再叠加第二层信号量，避免两层队列互相等待。
+  const runConcurrent = task => Promise.resolve().then(() => {
+    if (stopped) throw fail('UNLOADED');
+    return task();
+  });
   const call = (key, input) => callHost(bridge, key, input, { guard: () => { if (stopped) throw fail('UNLOADED'); } });
   const projects = async () => {
     const value = await call('projectGroupList');
@@ -94,7 +104,7 @@ export function createMemoryAccess(bridge) {
     }
   };
   return {
-    run, projects: () => run(projects),
+    run, runConcurrent, projects: () => run(projects),
     resolveSession: sessionId => run(async () => {
       if (typeof sessionId !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(sessionId) || sessionId.includes('..')) throw fail('PANEL_CONTEXT_UNAVAILABLE');
       const value = await call('sessionGet', { id: sessionId, messageLimit: 1, contentLimit: 1 });
@@ -181,6 +191,16 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
         (selected.contextVersion === undefined || current.contextVersion === selected.contextVersion);
     } catch { return false; }
   };
+  // 宿主 invoke 可能永不返回或失败：有界自动重试，让面板不必人工点「重新读取」才恢复内容。
+  const LOAD_RETRY_DELAYS = [1500, 3000, 6000];
+  let retryTimer = null, retryIndex = 0;
+  const cancelRetry = () => { if (retryTimer) { clearTimeout(retryTimer); retryTimer = null; } };
+  const scheduleRetry = () => {
+    if (stopped || retryTimer || state.dirty || retryIndex >= LOAD_RETRY_DELAYS.length) return;
+    const delay = LOAD_RETRY_DELAYS[retryIndex++];
+    retryTimer = setTimeout(() => { retryTimer = null; if (!stopped && !state.dirty && !state.busy) void load(); }, delay);
+    retryTimer?.unref?.();
+  };
   const load = async key => {
     if (stopped || state.busy) return;
     publish({ busy: true, error: '', message: '' });
@@ -203,9 +223,11 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
       basis = next; selection = selected;
       const entries = copy(next?.entries ?? []);
       publish({ projects, projectKey: target?.key ?? '', entries, loaded: true, dirty: false, needsRefresh: false, ...reset(entries) });
+      retryIndex = 0; cancelRetry();
     } catch (error) {
       const cleared = context && !state.dirty && !isCurrent(selection) ? { loaded: false, entries: [], projectKey: '', listVersion: state.listVersion + 1 } : {};
       publish({ ...cleared, error: memoryMessage(error), needsRefresh: true });
+      scheduleRetry();
     } finally {
       publish({ busy: false });
       if (pendingFollow) { pendingFollow = false; follow(); }
@@ -216,7 +238,7 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
     if (state.busy) { pendingFollow = true; return; }
     if (isCurrent(selection) && state.loaded) return;
     if (state.dirty) publish({ needsRefresh: true, error: MEMORY_ERRORS.PANEL_CONTEXT_CHANGED, message: '' });
-    else void load();
+    else { retryIndex = 0; void load(); }
   }
   const unsubscribeContext = context?.subscribe(follow);
   const editable = () => !stopped && !state.busy && state.loaded && !!basis;
@@ -281,6 +303,6 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
         if (pendingFollow) { pendingFollow = false; follow(); }
       }
     },
-    stop() { stopped = true; unsubscribeContext?.(); listeners.clear(); },
+    stop() { stopped = true; cancelRetry(); unsubscribeContext?.(); listeners.clear(); },
   };
 }

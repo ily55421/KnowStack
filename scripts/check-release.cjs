@@ -21,7 +21,7 @@ function checkRelease(root=path.resolve(__dirname,'..')) {
   const documented=[...section.matchAll(/^\|\s*`([^`]+)`\s*\|/gm)].map(match=>match[1]).filter(value=>/^(agent|renderer|ui|fs|net|session|desktop)\./.test(value)).sort();
   check(JSON.stringify(documented)===JSON.stringify([...manifest.permissions].sort()),'README 权限表与 manifest 不一致');
   check(!/没有文件读写/.test(section),'README 仍否认已声明的文件读写权限');
-  const allowedFsScope=['.knowstack/timings.jsonl','.knowstack/service-ids.json'];
+const allowedFsScope=['.knowstack/timings.jsonl','.knowstack/memory.json'];
   for(const mode of ['read','write']) {
     const scope=manifest.fs?.[mode]?.scope??[];
     check(manifest.fs?.[mode]?.root==='workspace'&&scope.length===allowedFsScope.length&&allowedFsScope.every(file=>scope.includes(file)),`fs.${mode} 范围偏离受控文件`);

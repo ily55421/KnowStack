@@ -136,6 +136,19 @@ test('keyed memory work preserves same-key order and unkeyed work stays globally
   releaseGlobal(); await Promise.all([firstGlobal, secondGlobal]);
   assert.deepEqual(events, ['key-1-start', 'global-1-start', 'key-1-end', 'key-2', 'global-1-end', 'global-2']);
 });
+test('concurrent reads bypass same-key writes while writes retain FIFO order', async t => {
+  const r = await rig(t); const events = []; let release;
+  const firstWrite = r.access.run(async () => {
+    events.push('write-1-start'); await new Promise(resolve => { release = resolve; }); events.push('write-1-end');
+  }, 'group:ga');
+  const read = r.access.runConcurrent(() => { events.push('read'); });
+  const secondWrite = r.access.run(() => { events.push('write-2'); }, 'group:ga');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['write-1-start', 'read']);
+  release();
+  await Promise.all([firstWrite, read, secondWrite]);
+  assert.deepEqual(events, ['write-1-start', 'read', 'write-1-end', 'write-2']);
+});
 test('double save is collapsed by busy state; edits are blocked while saving', async t => {
   const r = await rig(t); await r.controller.load(); r.controller.update('old', 'content', '一次保存');
   const first = r.controller.save(); r.controller.remove('old'); await r.controller.save(); await first;
@@ -324,4 +337,55 @@ test('expired editor credentials are refreshed once only when the original revis
     assert.equal(editor.getState().dirty,mode!=='unchanged');
     if(mode!=='unchanged')assert.equal(editor.getState().needsRefresh,true);
   }
+});
+test('a failed panel load retries by itself and restores memory content', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let failures = 1;
+  const r = await rig(t, { hook: ({ key }) => { if (key === 'projectGroupMemoryGet' && failures-- > 0) throw new Error('HOST_TIMEOUT'); } });
+  await r.controller.load();
+  assert.equal(r.controller.getState().loaded, false);
+  assert.equal(r.controller.getState().busy, false, '失败后必须释放 busy，否则面板永远卡在读取中');
+  t.mock.timers.tick(1500);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(r.controller.getState().loaded, true);
+  assert.deepEqual(r.controller.getState().entries, [old]);
+});
+
+test('automatic retry never overwrites an unsaved draft', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let failNext = false;
+  const r = await rig(t, { hook: ({ key }) => { if (key === 'projectGroupMemoryGet' && failNext) throw new Error('HOST_TIMEOUT'); } });
+  await r.controller.load();
+  r.controller.add();
+  const drafted = r.controller.getState().entries.at(-1).id;
+  r.controller.update(drafted, 'content', '本地草稿');
+  assert.equal(r.controller.getState().dirty, true);
+  failNext = true;
+  await r.controller.load();
+  assert.equal(r.controller.getState().dirty, true, '失败不得清掉草稿');
+  t.mock.timers.tick(6000);
+  await new Promise(resolve => setImmediate(resolve));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(r.controller.getState().dirty, true, '草稿不能被自动重试覆盖');
+  assert.equal(r.controller.getState().entries.at(-1).content, '本地草稿');
+});
+
+test('renderer does not add a second read queue behind the main-service scheduler', async t => {
+  const r = await rig(t); let running = 0, peak = 0;
+  const task = () => r.access.runConcurrent(async () => {
+    running += 1; peak = Math.max(peak, running);
+    await new Promise(resolve => setImmediate(resolve));
+    running -= 1;
+  });
+  await Promise.all(Array.from({ length: 6 }, task));
+  assert.equal(running, 0);
+  assert.equal(peak, 6, '主服务已领取的读取必须立即执行，Renderer 不得再叠加信号量队列');
+});
+
+test('unload rejects a read that has not started yet', async t => {
+  const r = await rig(t);
+  const pending = r.access.runConcurrent(() => 'ran');
+  r.access.stop();
+  await assert.rejects(pending, /UNLOADED/);
 });

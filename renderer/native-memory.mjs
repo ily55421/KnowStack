@@ -47,9 +47,8 @@ export function filterNovel(entries, candidates) {
   return { accepted, skipped };
 }
 
-// 只读作业每次只等待一个 IPC。保留两个位置，让一次挂起不阻止后续读取，
-// 同时限制永久挂起的调用数；超时不代表宿主 IPC 已取消。
-const MAX_PENDING_READ_JOBS = 4;
+// 只读作业按截止时间独立返回；底层 invoke 超时后可能仍未取消，未完成数量只用于诊断。
+// 读取不占 Renderer 调度槽，也不按固定数量拒绝新任务。
 const pendingReadJobs = new WeakMap();
 
 export async function runNativeJob(bridge, job, options = {}) {
@@ -72,7 +71,6 @@ export async function runNativeJob(bridge, job, options = {}) {
   const tracked = typeof bridge?.invoke === 'function';
   if (tracked) {
     readState = pendingReadJobs.get(bridge) ?? { pendingReadJobs: 0, lastReadStartedAt: null };
-    if (readState.pendingReadJobs >= MAX_PENDING_READ_JOBS) return finish(failed('HOST_BUSY'));
     readState.pendingReadJobs += 1;
     readState.lastReadStartedAt = Date.now();
     pendingReadJobs.set(bridge, readState);

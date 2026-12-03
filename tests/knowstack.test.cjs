@@ -51,7 +51,12 @@ async function rig(t, options = {}) {
     for (let i=0;i<500&&!done;i++) {
       await tick();
       const job=await service.renderer('next',{lease});
-      if (job) await service.renderer('report',{lease,id:job.id,result:await native.runNativeJob(bridge,job)});
+      if (job) {
+        const options = ['append','update','delete','replace'].includes(job.operation)
+          ? { authorize: async () => (await service.renderer('authorize', { lease, id: job.id })).allowed }
+          : {};
+        await service.renderer('report',{lease,id:job.id,result:await native.runNativeJob(bridge,job,options)});
+      }
     }
     if (!done) throw new Error('Test pump did not settle');
     if (error) throw error; return value;
@@ -63,18 +68,21 @@ async function rig(t, options = {}) {
     advance:ms=>{clock+=ms;}, writes:()=>calls.filter(c=>c.key.endsWith('Save'))};
 }
 
-test('0.9.9 manifest declares independent route refresh, real-path auto routing and narrow log scope',()=>{
-  assert.equal(manifest.version,'0.9.9'); assert.equal(manifest.main,'main.js');
+test('0.9.19 manifest declares one JSON file per project and no network or database backend',()=>{
+  assert.equal(manifest.version,'0.9.19'); assert.equal(manifest.main,'main.js');
   assert.deepEqual(manifest.contributes.agentTools.map(t=>t.name),['read_memory','remember','report_outdated_memory','update_memory','delete_memory']);
   assert.ok(manifest.permissions.includes('ui.view'));assert.equal(manifest.contributes.views[0].entry,'renderer/memory-view.html');
-  // File permissions stay scoped to the two workspace files: the diagnostic log and the
-  // directory-identity map. Never the whole tree, and never the host's own data directory.
-  assert.deepEqual(manifest.permissions.filter(p=>/^fs\./.test(p)).sort(),['fs.read','fs.write']);
+  // File permissions stay scoped to exactly two workspace files: the diagnostic log and the
+  // per-project JSON memory file. Never the whole tree, and never the host's own data directory.
+  assert.deepEqual([...manifest.permissions].sort(),['agent.extension','agent.tool.register','fs.read','fs.write','renderer.extension','ui.view']);
   assert.equal(manifest.fs.read.root,'workspace');
-  assert.deepEqual(manifest.fs.read.scope,['.knowstack/timings.jsonl','.knowstack/service-ids.json']);
-  assert.deepEqual(manifest.fs.write.scope,['.knowstack/timings.jsonl','.knowstack/service-ids.json']);
-  assert.ok(manifest.permissions.includes('net.fetch')); assert.deepEqual(manifest.net.domains,['127.0.0.1','localhost']);
-  assert.ok(!manifest.permissions.some(p=>/^net\.anyHost$|^desktop\./.test(p)));
+  assert.deepEqual(manifest.fs.read.scope,['.knowstack/timings.jsonl','.knowstack/memory.json']);
+  assert.deepEqual(manifest.fs.write.scope,['.knowstack/timings.jsonl','.knowstack/memory.json']);
+  // 后端已收敛为项目内 JSON 文件：不得再声明网络、旧身份文件或原生调度设置。
+  assert.equal(manifest.net,undefined);
+  assert.ok(!manifest.permissions.some(p=>/^net\./.test(p)));
+  assert.equal(manifest.contributes.settings.find(x=>x.key==='storageBackend').default,'json-file');
+  assert.equal(manifest.contributes.settings.some(x=>['nativeConcurrency','nativeReadTimeout','powerContextBaseUrl'].includes(x.key)),false);
   assert.deepEqual(manifest.contributes.agentExtensions,['knowstack-extension.js']);
   assert.equal(manifest.contributes.settings.find(x=>x.key==='autoSave').default,true);
   assert.equal(manifest.contributes.settings.some(x=>x.key==='projectModes'),false);

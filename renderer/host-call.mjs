@@ -11,7 +11,7 @@ export function hostError(error, step) {
 // step backwards produces a negative duration, which the stats module rejects — and a rejected
 // record must never turn a successful host call into a failure.
 const monotonic = () => (typeof globalThis.performance?.now === 'function' ? globalThis.performance.now() : Date.now());
-export async function callHost(bridge, key, input, { guard = () => {}, delay = ms => new Promise(resolve => setTimeout(resolve, ms)), stats = null, clock = monotonic } = {}) {
+export async function callHost(bridge, key, input, { guard = () => {}, delay = ms => new Promise(resolve => setTimeout(resolve, ms)), stats = null, clock = monotonic, timeoutMs = 5000 } = {}) {
   guard();
   const channel = bridge?.channels?.invoke?.[key];
   if (typeof channel !== 'string' || typeof bridge?.invoke !== 'function') throw Object.assign(new Error('BRIDGE_UNAVAILABLE'), { code: 'BRIDGE_UNAVAILABLE', step: key });
@@ -23,8 +23,13 @@ export async function callHost(bridge, key, input, { guard = () => {}, delay = m
     const started = stats ? clock() : 0;
     let observed = false;
     const observe = ok => { if (!stats || observed) return; observed = true; try { stats.record({ key, ms: clock() - started, ok }); } catch { /* Diagnostics are advisory; never let them change a host call's result. */ } };
+    let timer;
     try {
-      const response = await bridge.invoke(channel, input);
+      const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(hostError({ code: 'IPC_TIMEOUT' }, key)), Number.isFinite(timeoutMs) && timeoutMs > 0 ? timeoutMs : 5000);
+        timer?.unref?.();
+      });
+      const response = await Promise.race([Promise.resolve().then(() => bridge.invoke(channel, input)), timeout]);
       guard();
       // A host error envelope is a failed call even though invoke resolved: mark it before throwing,
       // otherwise the most common failure form would be counted as a successful timing.
@@ -39,7 +44,7 @@ export async function callHost(bridge, key, input, { guard = () => {}, delay = m
       if (!readOnly || !safe.transient || attempt >= 1) throw safe;
       await delay(150); // One bounded retry of the same read; NEVER retry a save.
       continue;
-    }
+    } finally { if (timer) clearTimeout(timer); }
     return value;
   }
 }

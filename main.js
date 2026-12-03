@@ -2,8 +2,7 @@
 const crypto = require('node:crypto');
 const manifest = require('./manifest.json');
 const { createService } = require('./memory-service.js');
-const { createPowerContextBackend } = require('./powercontext-backend.js');
-const { createServiceIds } = require('./service-ids.js');
+const { createJsonFileBackend } = require('./json-file-backend.js');
 const { createTimingLog } = require('./timing-log.js');
 let service;
 let log;
@@ -20,20 +19,40 @@ async function onLoad() {
   log.start();
   const getSettings = () => pi.plugin.getSettings();
   const setSettings = partial => pi.plugin.setSettings(partial);
-  // 目录身份存放在 .knowstack/service-ids.json；缺少该文件的读写授权时 PowerContext 后端失败关闭。
-  const identity = pi.fs?.readText && pi.fs?.writeText ? createServiceIds({
+  const jsonFile = pi.fs?.readText && pi.fs?.writeText ? createJsonFileBackend({
     readText: file => pi.fs.readText(file),
     writeText: (file, body) => pi.fs.writeText(file, body),
   }) : null;
-  const powerContext = pi.net?.fetch ? createPowerContextBackend({
-    getSettings,
-    fetch: request => pi.net.fetch(request),
-    identity,
-  }) : null;
+  // 会话 → 项目快照缓存：工具调用携带的是调用方 sessionId，而 getActive() 反映的是界面当前
+  // 选中的会话。用户切到别的对话时二者不一致，此时用本进程已确认过的快照继续工作；
+  // 从未确认过的会话仍然失败关闭，绝不改写其他项目的记忆。
+  const sessionSnapshots = new Map();
+  try {
+    const subscribe = pi.events?.on ?? pi.on;
+    if (typeof subscribe === 'function') subscribe('session:activated', snapshot => {
+      if (snapshot?.sessionId && typeof snapshot.projectPath === 'string' && snapshot.projectPath && snapshot.source !== 'remote') {
+        sessionSnapshots.set(snapshot.sessionId, snapshot);
+      }
+    });
+  } catch { /* 事件通道不可用时不缓存，只靠活动会话解析 */ }
+  // 项目路径由主体进程解析，不经 Renderer 桥接；Renderer 与模型都不能指定目录。
+  const getSession = async ({ sessionId }) => {
+    let active = null;
+    try { active = await pi.session?.getActive?.(); } catch { active = null; }
+    if (active?.sessionId === sessionId && active.projectPath && active.source !== 'remote') {
+      sessionSnapshots.set(sessionId, active);
+      return active;
+    }
+    const known = sessionSnapshots.get(sessionId);
+    if (known) return known;
+    throw Object.assign(new Error('SESSION_UNAVAILABLE'), { code: 'SESSION_UNAVAILABLE' });
+  };
   service = createService({
+    getSession,
     getSettings,
     setSettings,
-    powerContext,
+    jsonFile,
+    forceBackend: 'json-file',
     log,
   });
   const handlers = { read_memory: service.read, remember: service.remember, report_outdated_memory: service.reportOutdated, update_memory: service.update, delete_memory: service.delete };

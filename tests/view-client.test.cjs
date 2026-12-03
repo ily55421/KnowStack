@@ -122,3 +122,10 @@ test('identity failure still retains drafts and blocks manual saves after a mode
   assert.equal(editor.getState().needsRefresh,true);assert.equal(editor.getState().entries[0].content,'身份失效时保留');
   await editor.save();assert.ok(!r.calls.some(c=>c.channel==='memory.editor'&&c.args.action==='save'));
 });
+test('a hung host call times out instead of wedging the panel forever', async t => {
+  const {createViewClient}=await modulePromise;
+  const client=createViewClient({invoke(){return new Promise(()=>{});}},{schedule:()=>0,unschedule(){},timeoutMs:20});
+  t.after(()=>client.stop());
+  // 旧行为：invoke 永不返回会让 context.ready() 永不结束，编辑器永久停在 busy。
+  await assert.rejects(client.context.ready(),error=>['HOST_TIMEOUT','PANEL_CONTEXT_UNAVAILABLE','PANEL_CONTEXT_CHANGING'].includes(error?.code||error?.message));
+});

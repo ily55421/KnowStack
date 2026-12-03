@@ -243,6 +243,7 @@ test('diagnostic metadata is validated, tagged per load and preserved across rel
   assert.equal(restored.records()[1].pendingReadJobs, 2);
   assert.doesNotMatch(fs.files.get(DEFAULT_PATH), /PRIVATE|projectPath|sessionId|content/);
   for (const patch of [{ schemaVersion: 99 }, { pluginVersion: 'PRIVATE' }, { instanceId: 'PRIVATE' }, { phase: 'PRIVATE' }]) assert.equal(sanitize(wait(patch)), null);
-  for (const patch of [{ pendingReadJobs: 3 }, { pendingReadJobs: -1 }, { pendingReadJobs: 0.5 }, { lastReadStartedAt: 'PRIVATE' }]) assert.equal(sanitize(bridge(patch)), null);
+  for (const patch of [{ pendingReadJobs: -1 }, { pendingReadJobs: 0.5 }, { pendingReadJobs: Number.MAX_SAFE_INTEGER + 1 }, { lastReadStartedAt: 'PRIVATE' }]) assert.equal(sanitize(bridge(patch)), null);
+  for (const pendingReadJobs of [3, 4, 5]) assert.equal(sanitize(bridge({ pendingReadJobs })).pendingReadJobs, pendingReadJobs);
   assert.deepEqual(sanitize(wait()), wait());
 });

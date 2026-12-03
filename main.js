@@ -55,7 +55,7 @@ async function onLoad() {
     forceBackend: 'json-file',
     log,
   });
-  const handlers = { read_memory: service.read, remember: service.remember, report_outdated_memory: service.reportOutdated, update_memory: service.update, delete_memory: service.delete };
+  const handlers = { read_memory: service.read, search_memory: service.search, remember: service.remember, report_outdated_memory: service.reportOutdated, update_memory: service.update, delete_memory: service.delete };
   for (const definition of manifest.contributes.agentTools) {
     const execute = handlers[definition.name];
     if (typeof execute !== 'function') throw new Error('Unknown KnowStack tool');

@@ -40,7 +40,7 @@ async function rendererHarness(handler = async method => method === 'mode' ? {au
       if(payload.method==='next'&&!poll)return null;
       return handler(payload.method,payload.args);
     },
-    ui:{injectStyle(css){assert.match(css,/focus-visible/);return()=>{disposed++;};}},
+    ui:{injectStyle(css){assert.match(css,/focus-visible/);assert.ok(css.includes(THEME_CSS),'主题样式必须继续注入');return()=>{disposed++;};}},
     slots:{register(definition){registrations.push(definition);return()=>{disposed++;};}},
   };
   await sandbox.module.exports.onLoad(pi);
@@ -73,7 +73,7 @@ const reviews=(r,action)=>r.calls.filter(c=>c.method==='review'&&c.args.action==
 
 test('renderer loads only new cards, polls no write on load, disposes registrations',async()=>{
   const r=await rendererHarness();
-  assert.deepEqual(r.registrations.filter(x=>x.slot==='toolCard').map(x=>x.toolName),['read_memory','remember','update_memory','delete_memory','report_outdated_memory']);
+  assert.deepEqual(r.registrations.filter(x=>x.slot==='toolCard').map(x=>x.toolName),['read_memory','search_memory','remember','update_memory','delete_memory','report_outdated_memory']);
   assert.equal(r.registrations.filter(x=>x.slot==='entryExtra').length,1);
   assert.equal(r.calls.some(x=>['review','report'].includes(x.method)),false);
   await tick();
@@ -82,7 +82,18 @@ test('renderer loads only new cards, polls no write on load, disposes registrati
   assert.equal(r.timeouts.size,1);assert.equal([...r.timeouts][0].ms,0);
   r.runTimers(0);await tick();
   assert.equal(r.calls.filter(x=>x.method==='next').length,2);
-  r.cleanup();assert.equal(r.timeouts.size,0);assert.equal(r.disposed(),7);
+  r.cleanup();assert.equal(r.timeouts.size,0);assert.equal(r.disposed(),8);
+});
+test('search card shows ranked subset, size guidance, and no writable project-mode controls',async()=>{
+  const r=await rendererHarness(async(method,args)=>{assert.notEqual(method,'mode');return null;});
+  try{
+    const result={status:'searched',sessionId:'a',readToken:'token',totalEntries:2000,matchedCount:17,returnedCount:1,
+      truncatedResults:true,entries:[{id:'hit',title:'构建缓存',content:'命中正文',matchedFields:['title','content']}]};
+    const tree=r.render(props(result),'search_memory');
+    assert.match(text(tree),/匹配 17 条/);assert.match(text(tree),/项目共 2000 条/);assert.match(text(tree),/命中正文/);
+    assert.match(text(tree),/调用 read_memory/);assert.equal(nodes(tree,'input').length,0);
+    assert.equal(r.calls.some(call=>call.method==='mode'),false);
+  }finally{r.cleanup();}
 });
 test('poll and shared memory queue recover from a hung read or session job', async t => {
   for (const operation of ['read', 'session']) await t.test(operation, async t => {
@@ -262,6 +273,7 @@ test('unverified, errors, empty duplicates, and cross-session results never appe
   for(const result of [{status:'unverified',saved:[],skipped:[],errorCode:'HOST_CALL_FAILED'}, {status:'failed',saved:[],skipped:[]}, {status:'skipped',saved:[],skipped:[]}, {...manual,sessionId:'b'}]) {
     const r=await rendererHarness();try{const tree=r.render(props(result));assert.ok(!text(tree).includes('回读验证成功'));if(result.status==='skipped')assert.equal(tree,null);}finally{r.cleanup();}
   }
+  const r=await rendererHarness();try{const tree=r.render(props({status:'skipped',saved:[],skipped:[{title:lesson.title,reason:'existing_topic'}]}));assert.match(text(tree),/已有同主题记忆/);}finally{r.cleanup();}
 });
 test('memory HTML remains text; no raw HTML injection API is used',async()=>{
   const r=await rendererHarness();try{
@@ -274,13 +286,13 @@ test('new main registers only formal tools and forwards trusted context',async()
   const registered=[];const removed=[];const events=[];let stopped=0;
   const source=fs.readFileSync(path.join(root,manifest.main),'utf8');
   const realRequire=createRequire(path.join(root,manifest.main));
-  const fakeService={update(){return{status:'updated'};},delete(){return{status:'deleted'};},stop(){stopped++;},read(args,ctx){events.push({kind:'read',args,ctx});return{status:'read'};},remember(args,ctx){events.push({kind:'remember',args,ctx});return{status:'skipped'};},reportOutdated(args,ctx){events.push({kind:'outdated',args,ctx});return{status:'reported'};},renderer(method,args){return{method,args};}};
+  const fakeService={update(){return{status:'updated'};},delete(){return{status:'deleted'};},stop(){stopped++;},read(args,ctx){events.push({kind:'read',args,ctx});return{status:'read'};},search(args,ctx){events.push({kind:'search',args,ctx});return{status:'searched'};},remember(args,ctx){events.push({kind:'remember',args,ctx});return{status:'skipped'};},reportOutdated(args,ctx){events.push({kind:'outdated',args,ctx});return{status:'reported'};},renderer(method,args){return{method,args};}};
   const sandbox={module:{exports:{}},require:name=>name==='./memory-service.js'?{createService:()=>fakeService}:realRequire(name),pi:{agent:{registerTool:async x=>registered.push(x),unregisterTool:async name=>removed.push(name)}}};
   vm.runInNewContext(source,sandbox);await sandbox.module.exports.onLoad();
   assert.deepEqual(registered.map(t=>t.name),manifest.contributes.agentTools.map(t=>t.name));assert.equal(events.length,0);
   const ctx={sessionId:'real-session',turnId:'real-turn'};
-  await registered[0].execute({},ctx);await registered[1].execute({items:[]},ctx);await registered[2].execute({items:[]},ctx);
-  assert.ok(events.every(e=>e.ctx===ctx));assert.equal(events[2].kind,'outdated');
+  await registered[0].execute({},ctx);await registered[1].execute({query:'build'},ctx);await registered[2].execute({items:[]},ctx);await registered[3].execute({items:[]},ctx);
+  assert.ok(events.every(e=>e.ctx===ctx));assert.equal(events[1].kind,'search');assert.equal(events[3].kind,'outdated');
   await sandbox.module.exports.onUnload();assert.equal(stopped,1);assert.deepEqual(removed,manifest.contributes.agentTools.map(t=>t.name));
   await assert.rejects(sandbox.module.exports.onRendererCall('next',{}),/not loaded/);
 });
@@ -288,7 +300,7 @@ test('sync renderer call resolves the session in the host and ignores renderer i
   const calls = [];
   const source = fs.readFileSync(path.join(root, manifest.main), 'utf8');
   const realRequire = createRequire(path.join(root, manifest.main));
-  const fakeService = { read() { return { status: 'read' }; }, remember() { return { status: 'skipped' }; }, update() { return { status: 'updated' }; },
+  const fakeService = { read() { return { status: 'read' }; }, search() { return { status: 'searched' }; }, remember() { return { status: 'skipped' }; }, update() { return { status: 'updated' }; },
     delete() { return { status: 'deleted' }; }, reportOutdated() { return { status: 'reported' }; },
     renderer(method, args) { calls.push({ method, args }); return { status: 'synced' }; }, stop() { return Promise.resolve(); } };
   const state = { active: { sessionId: 'real-session', projectPath: 'd:/a', source: 'desktop' } };

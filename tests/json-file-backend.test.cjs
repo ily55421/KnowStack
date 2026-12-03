@@ -187,3 +187,111 @@ test('越界读取返回 JSON_FILE_OUTSIDE_WORKSPACE，不当作空记忆也不�
   });
   await assert.rejects(() => denied.read(owner), error => error.code === 'JSON_FILE_OUTSIDE_WORKSPACE');
 });
+
+test('搜索令牌在真实 JSON 文件上保留完整快照、项目隔离与失败保护', async t => {
+  const { createService } = require('../memory-service.js');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'knowstack-search-json-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const projectPath = path.join(dir, 'project');
+  const otherPath = path.join(dir, 'other');
+  fs.mkdirSync(path.join(projectPath, '.knowstack'), { recursive: true });
+  fs.mkdirSync(path.join(otherPath, '.knowstack'), { recursive: true });
+  const target = path.join(projectPath, '.knowstack', 'memory.json');
+  const otherFile = path.join(otherPath, '.knowstack', 'memory.json');
+  const hidden = { id: 'hidden', title: '隐藏构建约定', content: '构建使用 npm run build。' };
+  const relevant = { id: 'cache', title: '构建缓存配置', content: '构建启用本地缓存。' };
+  const unrelated = { id: 'release', title: '发布窗口', content: '周五下午停止发布。' };
+  const records = [hidden, relevant, unrelated];
+  fs.writeFileSync(target, JSON.stringify({ schemaVersion: 1, revision: 1, updatedAt: new Date(0).toISOString(), entries: records }), 'utf8');
+  const original = fs.readFileSync(target, 'utf8');
+  const writes = [];
+  let simulateReadBackFailure = false, failNextRead = false;
+  const backend = createJsonFileBackend({
+    readText: async file => {
+      if (failNextRead) { failNextRead = false; throw new Error('simulated read-back failure'); }
+      return fs.readFileSync(file, 'utf8');
+    },
+    writeText: async (file, body) => {
+      writes.push(file);
+      fs.writeFileSync(file, body, 'utf8');
+      if (simulateReadBackFailure) { simulateReadBackFailure = false; failNextRead = true; }
+    },
+  });
+  let clock = Date.now();
+  const config = { storageBackend: 'json-file', autoSave: true, autoDelete: true };
+  const service = createService({
+    getSession: async ({ sessionId }) => ({ sessionId, projectPath: sessionId === 'other' ? otherPath : projectPath, source: 'created' }),
+    getSettings: async () => ({ ...config }), setSettings: async patch => Object.assign(config, patch),
+    jsonFile: backend, forceBackend: 'json-file', routeCheckMs: 0, now: () => clock,
+  });
+  t.after(() => service.stop());
+  const context = (sessionId = 'current', turnId = 'turn1') => ({ sessionId, turnId, mode: 'agent' });
+  await assert.rejects(() => service.search({ query: ' ' }, context()), error => error.code === 'MEMORY_QUERY_EMPTY');
+  const result = await service.search({ query: '构建缓存', limit: 1 }, context());
+  assert.equal(result.status, 'searched');
+  assert.equal(result.backend, 'json-file');
+  assert.deepEqual(result.entries.map(item => item.id), [relevant.id]);
+  assert.equal(result.totalEntries, 3);
+  assert.equal(result.matchedCount, 2);
+  assert.equal(result.hasMore, true);
+  assert.equal(result.truncatedResults, false);
+  assert.equal(Object.hasOwn(result, 'sessionId'), false);
+  assert.equal(fs.readFileSync(target, 'utf8'), original, '搜索不应改写权威文件');
+  const duplicate = await service.remember({ readToken: result.readToken, items: [{ title: '换标题', content: hidden.content }] }, context());
+  assert.equal(duplicate.status, 'skipped');
+  assert.equal(writes.length, 0, '未返回条目仍必须参与完整快照去重');
+  const edited = await service.update({ readToken: result.readToken, items: [{
+    memoryId: unrelated.id, title: unrelated.title, content: '周五下午暂停发布。', evidence: '测试中的用户证据',
+  }] }, context());
+  assert.equal(edited.status, 'updated');
+  assert.equal(edited.updated[0].id, unrelated.id);
+  let document = JSON.parse(fs.readFileSync(target, 'utf8'));
+  assert.equal(document.entries.length, 3);
+  assert.deepEqual(document.entries.find(item => item.id === hidden.id), hidden);
+  const fresh = await service.search({ query: '构建缓存', limit: 1 }, context());
+  const deleted = await service.delete({ readToken: fresh.readToken, items: [{
+    memoryId: hidden.id, reason: '约定已废弃', evidence: '测试中的用户明确说明',
+  }] }, context());
+  assert.equal(deleted.status, 'deleted', '删除 ID 也按完整快照校验');
+  document = JSON.parse(fs.readFileSync(target, 'utf8'));
+  assert.deepEqual(document.entries.map(item => item.id), [relevant.id, unrelated.id]);
+  const miss = await service.search({ query: '不存在的专用概念' }, context());
+  assert.equal(miss.returnedCount, 0);
+  assert.equal(miss.totalEntries, 2);
+  const next = { title: '长期测试规则', content: '此规则用于验证零命中令牌仍可新增。' };
+  for (const ctx of [context('same-project'), context('current', 'turn2')]) {
+    await assert.rejects(() => service.remember({ readToken: miss.readToken, items: [next] }, ctx), /Read current/);
+  }
+  const other = await service.search({ query: '构建' }, context('other'));
+  assert.equal(other.totalEntries, 0);
+  assert.equal(fs.existsSync(otherFile), false, '搜索其他空项目不应创建文件');
+  const saved = await service.remember({ readToken: miss.readToken, items: [next] }, context());
+  assert.equal(saved.status, 'saved');
+  assert.equal(saved.saved.length, 1);
+  assert.deepEqual((await service.read({}, context())).entries.length, 3);
+  const stale = await service.search({ query: '缓存' }, context());
+  document = JSON.parse(fs.readFileSync(target, 'utf8'));
+  document.revision += 1;
+  document.entries.push({ id: 'external', title: '外部新增', content: '保留其他窗口写入。' });
+  fs.writeFileSync(target, JSON.stringify(document), 'utf8');
+  const beforeConflict = writes.length;
+  const conflict = await service.remember({ readToken: stale.readToken, items: [{ title: '新候选', content: '不得覆盖外部写入。' }] }, context());
+  assert.equal(conflict.status, 'failed');
+  assert.equal(conflict.errorCode, 'JSON_FILE_CONFLICT');
+  assert.equal(writes.length, beforeConflict);
+  const expiring = await service.search({ query: '缓存' }, context());
+  clock += 300001;
+  await assert.rejects(() => service.remember({ readToken: expiring.readToken, items: [{ title: '过期令牌候选', content: '必须使用尚未提交过的内容测试凭证期限。' }] }, context()), /Read current/);
+  const uncertainBasis = await service.search({ query: '缓存' }, context());
+  simulateReadBackFailure = true;
+  const uncertain = await service.remember({ readToken: uncertainBasis.readToken, items: [{ title: '不确定写入', content: '模拟写后回读失败。' }] }, context());
+  assert.equal(uncertain.status, 'unverified');
+  assert.equal(uncertain.errorCode, 'JSON_FILE_READ_BACK_MISMATCH');
+  const blockedBasis = await service.search({ query: '缓存' }, context());
+  const beforeBlocked = writes.length;
+  const blocked = await service.remember({ readToken: blockedBasis.readToken, items: [{ title: '不得重放', content: '结果未确认时禁止继续写入。' }] }, context());
+  assert.equal(blocked.status, 'unverified');
+  assert.equal(blocked.errorCode, 'PREVIOUS_WRITE_UNVERIFIED');
+  assert.equal(writes.length, beforeBlocked);
+  assert.ok(writes.every(file => path.normalize(file) === target));
+});

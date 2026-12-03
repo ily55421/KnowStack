@@ -68,9 +68,9 @@ async function rig(t, options = {}) {
     advance:ms=>{clock+=ms;}, writes:()=>calls.filter(c=>c.key.endsWith('Save'))};
 }
 
-test('0.9.19 manifest declares one JSON file per project and no network or database backend',()=>{
-  assert.equal(manifest.version,'0.9.19'); assert.equal(manifest.main,'main.js');
-  assert.deepEqual(manifest.contributes.agentTools.map(t=>t.name),['read_memory','remember','report_outdated_memory','update_memory','delete_memory']);
+test('0.9.20 manifest declares search alongside the JSON-file memory tools',()=>{
+  assert.equal(manifest.version,'0.9.20'); assert.equal(manifest.main,'main.js');
+  assert.deepEqual(manifest.contributes.agentTools.map(t=>t.name),['read_memory','search_memory','remember','report_outdated_memory','update_memory','delete_memory']);
   assert.ok(manifest.permissions.includes('ui.view'));assert.equal(manifest.contributes.views[0].entry,'renderer/memory-view.html');
   // File permissions stay scoped to exactly two workspace files: the diagnostic log and the
   // per-project JSON memory file. Never the whole tree, and never the host's own data directory.
@@ -89,6 +89,42 @@ test('0.9.19 manifest declares one JSON file per project and no network or datab
   assert.ok(manifest.rendererCallMethods.includes('projects'));
   assert.ok(manifest.rendererCallMethods.includes('stats'),'timing diagnostics channel not declared');
   assert.ok(!manifest.permissions.some(p => /^session\./.test(p)));
+});
+test('search returns a ranked subset backed by a complete same-turn snapshot',async t=>{
+  const hiddenDuplicate={id:'hidden-duplicate',title:'隐藏的构建约定',content:'构建流程使用 npm run build。'};
+  const relevant={id:'relevant',title:'构建缓存配置',content:'构建时启用本地缓存。'};
+  const unrelated={id:'unrelated',title:'发布窗口',content:'周五下午停止部署。'};
+  const r=await rig(t,{entries:[hiddenDuplicate,relevant,unrelated]});
+  const result=await r.pump(r.service.search({query:'构建缓存',limit:1},r.ctx()));
+  assert.equal(result.status,'searched');assert.equal(result.entries.length,1);assert.equal(result.entries[0].id,relevant.id);
+  assert.equal(result.totalEntries,3);assert.equal(result.matchedCount,2);assert.equal(result.returnedCount,1);
+  assert.equal(Object.hasOwn(result,'sessionId'),false);
+  assert.equal(result.hasMore,true);assert.equal(result.truncatedResults,false);
+  const duplicate=await r.remember(result,[{title:'换标题',content:hiddenDuplicate.content}]);
+  assert.equal(duplicate.status,'skipped','dedupe must inspect the complete basis, not only returned search hits');
+  assert.equal(r.writes().length,0);
+  const edited=await r.pump(r.service.update({readToken:result.readToken,items:[{
+    memoryId:unrelated.id,title:unrelated.title,content:'周五下午暂停发布。',evidence:'测试中的用户证据',
+  }]},r.ctx()));
+  assert.equal(edited.status,'updated','ID validation must use the complete snapshot, not the returned subset');
+  assert.equal(r.stores.get('ga').length,3,'editing one ID must preserve every unreturned entry');
+  assert.equal(r.stores.get('ga').find(item=>item.id===hiddenDuplicate.id).content,hiddenDuplicate.content);
+});
+test('search no-hit still returns a fresh write token; invalid query does not read memory',async t=>{
+  const r=await rig(t);const before=r.calls.length;
+  await assert.rejects(r.service.search({query:'  '},r.ctx()),error=>error.code==='MEMORY_QUERY_EMPTY');
+  assert.equal(r.calls.length,before);
+  const result=await r.pump(r.service.search({query:'不存在的专用概念'},r.ctx()));
+  assert.equal(result.status,'searched');assert.equal(result.entries.length,0);assert.equal(result.matchedCount,0);
+  assert.ok(result.readToken);assert.equal(result.totalEntries,1);
+});
+test('search token remains bound to the issuing turn and expires with the full snapshot',async t=>{
+  const r=await rig(t);const result=await r.pump(r.service.search({query:'约定'},r.ctx()));
+  await assert.rejects(r.service.remember({readToken:result.readToken,items:[lesson]},r.ctx('c')),/Read current/);
+  await assert.rejects(r.service.remember({readToken:result.readToken,items:[lesson]},r.ctx('a','turn2')),/Read current/);
+  r.advance(300001);
+  await assert.rejects(r.service.remember({readToken:result.readToken,items:[lesson]},r.ctx()),/Read current/);
+  assert.equal(r.writes().length,0);
 });
 test('stable IDs, concise validation, no credential or unknown-field acceptance',async()=>{
   assert.equal((await validateItems([lesson]))[0].id,(await validateItems([{...lesson,title:'新标题'}]))[0].id);

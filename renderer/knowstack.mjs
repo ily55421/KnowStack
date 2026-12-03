@@ -8,7 +8,7 @@ import { createServiceMemoryAccess } from './service-memory-access.mjs';
 import { installMemoryEntry, MEMORY_CSS } from './memory-ui.mjs';
 import { makeOutdatedCard, makeOutdatedEntry, createReminderEditor, OUTDATED_CSS } from './outdated-ui.mjs';
 import { THEME_CSS } from './theme.mjs';
-const VERSION = '0.9.19';
+const VERSION = '0.9.20';
 // 领取失败后稍作等待；正常空队列由 next 的长轮询控制节奏。
 const POLL_RETRY_MS = 300;
 const h = React.createElement;
@@ -29,7 +29,7 @@ export function makeCard(pi, call, projectController) {
     React.useEffect(() => {
       let cancelled = false;
       setMode(null); setModeError('');
-      if (props.toolStatus !== 'success' || !props.sessionId || (initial?.sessionId && initial.sessionId !== props.sessionId)) return () => { cancelled = true; };
+      if (initial?.status === 'searched' || props.toolStatus !== 'success' || !props.sessionId || (initial?.sessionId && initial.sessionId !== props.sessionId)) return () => { cancelled = true; };
       const refresh = () => call('mode', { sessionId: props.sessionId, action: 'get' }).then(v => {
         if (!cancelled) { setMode(typeof v?.autoSave === 'boolean' ? v.autoSave : null); setModeError(typeof v?.autoSave === 'boolean' ? '' : '无法核对项目开关，请重新读取。'); }
       }).catch(() => { if (!cancelled) { setMode(null); setModeError('无法读取项目开关，请检查会话归属和权限。'); } });
@@ -110,13 +110,16 @@ export function makeCard(pi, call, projectController) {
     if (props.toolStatus === 'error') return h('div', { className: 'knowstack-memory', role: 'alert' }, '知栈：操作未完成；没有成功回执，请勿重复写入。');
     const data = state ?? initial;
     if (!data || (data.status === 'skipped' && !(data.skipped ?? []).some(x => x.reason === 'existing_topic'))) return null;
-    const items = data.status === 'awaiting_review' ? data.items : data.saved ?? [];
+    const items = data.status === 'awaiting_review' ? data.items : data.status === 'searched' ? data.entries ?? [] : data.saved ?? [];
     return h('section', { className: 'knowstack-memory', 'aria-label': '知栈项目记忆' },
       h('div', { className: 'knowstack-head' },
         h('strong', null, '知栈'),
         h('span', { role: 'status', 'data-state': data.status }, STATUS_LABELS[data.status] ?? '操作状态待确认')),
-      data.status === 'read' ? h('p', null, `已读取 ${data.entries?.length ?? 0} 条；只提炼尚未被覆盖的新结论。`) : null,
-      ...items.map((item, index) => h('div', { className: 'knowstack-item', key: item.id ?? index }, h('strong', null, item.title), h('p', null, item.content))),
+      data.status === 'read' ? h('p', null, `已完整读取 ${data.entries?.length ?? 0} 条；只提炼尚未被覆盖的新结论。`) : null,
+      data.status === 'searched' ? h('p', null, `匹配 ${data.matchedCount ?? 0} 条 / 项目共 ${data.totalEntries ?? 0} 条；当前展示 ${data.returnedCount ?? 0} 条${data.hasMore ? '，还有更多匹配，可提高 limit 或缩小查询范围' : ''}。未命中不代表项目记忆为空。`) : null,
+      ...items.map((item, index) => h('div', { className: 'knowstack-item', key: item.id ?? index }, h('strong', null, item.title), h('p', null, `${item.content}${item.contentTruncated ? '（内容已截断；需要完整内容时请调用 read_memory）' : ''}`))),
+      data.status === 'searched' && data.hasMore ? h('p', null, '还有更多匹配结果；可提高 limit 或缩小查询范围。') : null,
+      data.status === 'searched' && data.truncatedResults ? h('p', null, '结果因单条目或响应大小限制被省略/裁剪；需要完整清单或正文时请调用 read_memory。') : null,
       (data.skipped ?? []).some(x => x.reason === 'existing_topic') ? h('p', null, '已有同主题记忆。事实变化请按原 ID 修改，不要追加冲突条目。') : null,
       data.status === 'updated' ? h('p', null, `已更新 ${data.updated?.length ?? 0} 条原有记忆，ID 保持不变。`) : null,
       data.status === 'deleted' ? h('p', null, `已删除 ${data.deleted?.length ?? 0} 条经证据确认的旧记忆。`) : null,
@@ -124,9 +127,9 @@ export function makeCard(pi, call, projectController) {
       data.status === 'awaiting_review' ? h('div', { className: 'knowstack-actions' },
         h('button', { type: 'button', disabled: busy, onClick: () => act('approve') }, busy ? '处理中…' : '保存这些记忆'),
         h('button', { type: 'button', disabled: busy, onClick: () => act('reject') }, '不保存')) : null,
-      h('label', { className: 'knowstack-mode' },
-        h('input', { type: 'checkbox', checked: mode === true, disabled: busy || mode === null, onChange: toggle }), '本项目自动保存'),
-      h('small', null, mode === null ? (modeError ? '自动保存状态未确认，未判定为关闭。' : '正在核对项目自动保存状态…') : mode === true ? '已开启：只自动保存长期有效的新知识；修改始终可用，模型删除由独立开关控制。' : '已关闭：新记忆需确认；修改始终可用，模型删除由独立开关控制。'),
+      data.status !== 'searched' ? h('label', { className: 'knowstack-mode' },
+        h('input', { type: 'checkbox', checked: mode === true, disabled: busy || mode === null, onChange: toggle }), '本项目自动保存') : null,
+      data.status !== 'searched' ? h('small', null, mode === null ? (modeError ? '自动保存状态未确认，未判定为关闭。' : '正在核对项目自动保存状态…') : mode === true ? '已开启：只自动保存长期有效的新知识；修改始终可用，模型删除由独立开关控制。' : '已关闭：新记忆需确认；修改始终可用，模型删除由独立开关控制。') : null,
       error || modeError ? h('p', { role: 'alert' }, error || modeError) : null,
       reviewError && ['awaiting_review', 'saving'].includes(data.status) ? h('div', null,
         h('p', { role: 'alert' }, reviewError),
@@ -169,7 +172,7 @@ ${MEMORY_CSS}
 ${OUTDATED_CSS}
 ${THEME_CSS}
 `));
-  for (const toolName of ['read_memory', 'remember', 'update_memory', 'delete_memory']) state.disposers.push(pi.slots.register({ slot: 'toolCard', toolName, component }));
+  for (const toolName of ['read_memory', 'search_memory', 'remember', 'update_memory', 'delete_memory']) state.disposers.push(pi.slots.register({ slot: 'toolCard', toolName, component }));
   const openReminder = (target, onClose) => {
     if (!reminderEditor) throw new Error('Renderer document unavailable');
     return reminderEditor.open(target, onClose);

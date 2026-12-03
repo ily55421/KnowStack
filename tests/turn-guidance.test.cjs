@@ -16,7 +16,7 @@ test('read failure is not empty memory, scope and evidence constrain curation',(
   assert.match(manifest.contributes.agentTools.find(t=>t.name==='read_memory').description,/START of EVERY user turn/);
 });
 test('long-term project repository, constraints and locatable conversation indexes replace stage logs',()=>{
-  for(const pattern of [/verified repository URL/,/non-negotiable limits/,/Conversation indexes/,/exactly where to find it/,/verified session ID\/title/,/never invent a location/,/Do not save stage summaries/,/routine release\/test counts/,/temporary paths/,/credentials/,/No new knowledge means no remember call/,/compare meanings and applicability/,/Tokens expire after 5 minutes/,/read current native memory AGAIN near the end/,/never switch the mode back or simulate approval/])assert.match(GUIDANCE,pattern);
+  for(const pattern of [/verified repository URL/,/non-negotiable limits/,/Conversation indexes/,/exactly where to find it/,/verified session ID\/title/,/never invent a location/,/Do not save stage summaries/,/routine release\/test counts/,/temporary paths/,/credentials/,/No new knowledge means no remember call/,/compare meanings and applicability/,/Tokens expire after 5 minutes/,/read current configured project memory AGAIN near the end/,/never switch the mode back or simulate approval/])assert.match(GUIDANCE,pattern);
   assert.equal(manifest.contributes.settings.find(s=>s.key==='autoSave').default,true);
 });
 test('modification always enabled; autonomous deletion needs independent opt-in and evidence',()=>{

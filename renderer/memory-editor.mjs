@@ -1,9 +1,26 @@
 import { normalizePath, snapshot, entryStamp } from './native-memory.mjs';
 import { callHost, HOST_CODES } from './host-call.mjs';
+import { MAX_ENTRIES, cleanEntries, entryIssues } from '../memory-rules.mjs';
 
 const fail = code => Object.assign(new Error(code), { code });
 const copy = entries => entries.map(({ id, title, content }) => ({ id, title, content }));
 export const MEMORY_ERRORS = {
+  BACKEND_CHANGED: '记忆后端已变化，草稿已保留。请重新读取当前后端后再编辑。',
+  PROJECT_MEMBERSHIP_CHANGED: '项目组或 Scope 绑定已变化，请重新读取。',
+  POWERCONTEXT_SCOPE_NOT_FOUND: '此项目目录未能解析或完成 PowerContext Scope 初始化。请检查服务和权限后重新读取；不要改用其他目录。',
+  POWERCONTEXT_UNAUTHORIZED: 'PowerContext 已开启访问控制但缺少有效令牌：请设置 KNOWSTACK_POWERCONTEXT_TOKEN 环境变量并重启 PI-Desktop。',
+  POWERCONTEXT_INVALID_TOKEN: 'PowerContext 令牌格式非法（含空白或控制字符），请重新设置 KNOWSTACK_POWERCONTEXT_TOKEN。',
+  POWERCONTEXT_PERMISSION_DENIED: 'PowerContext 网络访问或服务权限未获授权，请检查插件授权。',
+  POWERCONTEXT_UNAVAILABLE: '无法连接 PowerContext Local Server，请检查服务与网络授权。',
+  POWERCONTEXT_INVALID_URL: 'PowerContext 地址无效，仅支持本机回环 HTTP 地址。',
+  POWERCONTEXT_TIMEOUT: 'PowerContext 请求超时，请重新读取核对；写入结果不明时不要重试。',
+  POWERCONTEXT_CONFLICT: 'PowerContext 条目已变化。草稿已保留，请重新读取后再编辑。',
+  POWERCONTEXT_INVALID_RESPONSE: 'PowerContext 返回内容无法完整核验，请重新读取。',
+  POWERCONTEXT_IDENTITY_UNAVAILABLE: '无法读取或写入 .knowstack/service-ids.json（项目身份文件）。请确认插件的文件读写授权后重试。',
+  POWERCONTEXT_IDENTITY_INVALID: '.knowstack/service-ids.json 内容无效。为避免记忆被拆走，已停止访问；请修复或恢复该文件。',
+  POWERCONTEXT_INVALID_REQUEST: 'PowerContext 拒绝此内容或写入条件，请重新核对。',
+  POWERCONTEXT_BINDING_NOT_CONFIRMED: '项目目录的 PowerContext binding 尚未能确认；请稍后重新读取，在确认前不要重复提交写入。',
+  PREVIOUS_WRITE_UNVERIFIED: '此前写入结果待确认，已停止后续写入。请核对服务中的记忆。',
   BRIDGE_UNAVAILABLE: '宿主记忆接口不可用，请检查插件连接。',
   PANEL_CONTEXT_UNAVAILABLE: '无法识别此面板的当前项目，请检查宿主兼容性后重新读取。未选择其他项目。',
   PANEL_CONTEXT_CHANGING: '面板正在切换会话或项目，请稍后重新读取。',
@@ -14,21 +31,29 @@ export const MEMORY_ERRORS = {
   INVALID_PROJECT_LIST: '项目列表异常，未读取或修改记忆。',
   PROJECT_CHANGED: '项目已移除或文件夹归属已变化，请重新选择项目。',
   STALE_BASIS: '记忆已被其他窗口或 Agent 修改。草稿已保留，请重新读取后再编辑。',
+  READ_TOKEN_EXPIRED: '读取凭证已过期，草稿已保留，请重新核对原记忆后保存。',
+  MEMORY_CAPACITY_EXCEEDED: '项目记忆最多 2000 条，请先整理已有条目。',
   READ_BACK_MISMATCH: '保存后回读与提交内容不一致，请重新读取并核对，不要重复提交。',
   UNSTRUCTURED_MEMORY: '该项目含旧式正文，无法安全编辑，请使用宿主原生记忆界面处理。',
   NONCANONICAL_MEMORY: '记忆结构无法安全保留，请使用宿主原生记忆界面处理。',
   INVALID_MEMORY: '宿主返回了无效记忆，未修改内容。',
-  INVALID_ENTRIES: '每条记忆须有正文，标题不能换行；条目 ID 不能重复。',
+  INVALID_ENTRIES: '每条记忆须有正文；新增或修改的标题为 1–24 字、正文为 1–300 字，标题不能换行，也不能包含凭据。',
   REMINDER_CHANGED: '提醒对应的记忆或项目已变化，请关闭此窗口并重新检查。未定位或修改其他条目。',
   UNLOADED: '插件已卸载，请重新打开。',
 };
 
 // Shared with the Agent bridge in this renderer, so manual and automatic writes do not overlap locally.
 export function createMemoryAccess(bridge) {
-  let tail = Promise.resolve(); let stopped = false;
-  const run = task => {
-    const pending = tail.then(() => { if (stopped) throw fail('UNLOADED'); return task(); });
-    tail = pending.catch(() => {});
+  const tails = new Map(); let tail = Promise.resolve(); let stopped = false;
+  const run = (task, key = null) => {
+    const previous = key ? tails.get(key) ?? Promise.resolve() : tail;
+    const pending = previous.then(() => { if (stopped) throw fail('UNLOADED'); return task(); });
+    const next = pending.catch(() => {});
+    if (key) {
+      tails.set(key, next);
+      const clear = () => { if (tails.get(key) === next) tails.delete(key); };
+      void next.then(clear, clear);
+    } else tail = next;
     return pending;
   };
   const call = (key, input) => callHost(bridge, key, input, { guard: () => { if (stopped) throw fail('UNLOADED'); } });
@@ -91,7 +116,7 @@ export function createMemoryAccess(bridge) {
       const value = snapshot(await call(target.get, target.input));
       await resolve(target);
       return { project: target, ...value };
-    }),
+    }, project.key),
     save: (basis, draft, options = {}) => {
       // Freeze the submitted payload before waiting on any other work.
       const entries = Array.isArray(draft) ? copy(draft) : null;
@@ -101,11 +126,7 @@ export function createMemoryAccess(bridge) {
           const guard = () => { if (options.isCurrent && !options.isCurrent()) throw fail('PANEL_CONTEXT_CHANGED'); };
           guard();
           if (options.selection) await verifySelection(options.selection);
-          if (!entries || entries.length > 2000 || entries.some(e =>
-            ['id', 'title', 'content'].some(key => typeof e[key] !== 'string') || !e.id.trim() || !e.content.trim() || /[\r\n]/.test(e.title)) ||
-            new Set(entries.map(e => e.id)).size !== entries.length) throw fail('INVALID_ENTRIES');
-          const clean = entries.map(e => ({ id: e.id.trim(), title: e.title.trim(), content: e.content.trim() }));
-          if (new Set(clean.map(e => e.id)).size !== clean.length) throw fail('INVALID_ENTRIES');
+          const clean = cleanEntries(entries, basis.entries);
           const target = await resolve(basis.project);
           const current = snapshot(await call(target.get, target.input));
           if (current.stamp !== basis.stamp) throw fail('STALE_BASIS');
@@ -123,7 +144,7 @@ export function createMemoryAccess(bridge) {
         } catch (error) {
           return { status: attempted ? 'unverified' : 'failed', errorCode: MEMORY_ERRORS[error?.code] || HOST_CODES.has(error?.code) ? error.code : 'HOST_CALL_FAILED', errorStep: error?.step };
         }
-      });
+      }, basis.project.key);
     },
     stop() { stopped = true; },
   };
@@ -135,10 +156,23 @@ function memoryMessage(error) {
   return (MEMORY_ERRORS[code] ?? MEMORY_ERRORS.HOST_CALL_FAILED) + ((HOST_CODES.has(code) || step) ? ` [${HOST_CODES.has(code) ? code : 'HOST_CALL_FAILED'}${step ? ` · ${step}` : ''}]` : '');
 }
 export function createMemoryEditor(access, { context, reminder } = {}) {
-  let state = { projects: [], projectKey: '', entries: [], loaded: false, busy: false, dirty: false, needsRefresh: false, error: '', message: '', following: !!context, pinned: !!reminder, highlightId: reminder?.memory?.id };
+  let state = { projects: [], projectKey: '', entries: [], loaded: false, busy: false, dirty: false, needsRefresh: false, error: '', message: '', following: !!context, pinned: !!reminder, highlightId: reminder?.memory?.id, listVersion: 0, changedIds: [], invalidCount: 0 };
   let basis = null; let selection = null; let stopped = false; let pendingFollow = false; let checkedReminder = false;
+  let baseline = new Map(), indices = new Map();
+  const changed = new Set(), invalid = new Map();
   const listeners = new Set();
-  const publish = patch => { if (stopped) return; state = { ...state, ...patch }; for (const listener of listeners) listener(state); };
+  const publish = patch => { if (stopped) return; state = { ...state, changedIds: [], ...patch }; for (const listener of listeners) listener(state); };
+  const validate = entry => {
+    const issues = entryIssues(entry, baseline.get(entry.id));
+    if (Object.keys(issues).length) invalid.set(entry.id, issues); else invalid.delete(entry.id);
+  };
+  const reset = entries => {
+    baseline = new Map((basis?.entries ?? []).map(entry => [entry.id, entry]));
+    indices = new Map(entries.map((entry, i) => [entry.id, i]));
+    changed.clear(); invalid.clear();
+    for (const entry of entries) validate(entry);
+    return { listVersion: state.listVersion + 1, invalidCount: invalid.size, changedIds: [] };
+  };
   const isCurrent = selected => {
     if (!context) return true;
     try {
@@ -167,9 +201,10 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
         checkedReminder = true;
       }
       basis = next; selection = selected;
-      publish({ projects, projectKey: target?.key ?? '', entries: copy(next?.entries ?? []), loaded: true, dirty: false, needsRefresh: false });
+      const entries = copy(next?.entries ?? []);
+      publish({ projects, projectKey: target?.key ?? '', entries, loaded: true, dirty: false, needsRefresh: false, ...reset(entries) });
     } catch (error) {
-      const cleared = context && !state.dirty && !isCurrent(selection) ? { loaded: false, entries: [], projectKey: '' } : {};
+      const cleared = context && !state.dirty && !isCurrent(selection) ? { loaded: false, entries: [], projectKey: '', listVersion: state.listVersion + 1 } : {};
       publish({ ...cleared, error: memoryMessage(error), needsRefresh: true });
     } finally {
       publish({ busy: false });
@@ -184,28 +219,63 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
     else void load();
   }
   const unsubscribeContext = context?.subscribe(follow);
-  const edit = entries => {
-    if (stopped || state.busy || !state.loaded || !basis) return;
-    publish({ entries, dirty: entryStamp(entries) !== entryStamp(basis.entries), message: '', error: state.needsRefresh ? state.error : '' });
+  const editable = () => !stopped && !state.busy && state.loaded && !!basis;
+  const edit = (entries, ids, structure = false) => {
+    if (structure) indices = new Map(entries.map((entry, i) => [entry.id, i]));
+    for (const id of ids) {
+      const entry = entries[indices.get(id)], old = baseline.get(id);
+      if (entry) validate(entry); else invalid.delete(id);
+      if ((!entry && !old) || (entry && old && entry.title === old.title && entry.content === old.content)) changed.delete(id);
+      else changed.add(id);
+    }
+    publish({ entries, dirty: changed.size > 0, invalidCount: invalid.size, changedIds: ids,
+      listVersion: state.listVersion + (structure ? 1 : 0), message: '', error: state.needsRefresh ? state.error : '' });
   };
   return {
     getState: () => state,
+    validation: id => invalid.get(id) ?? {},
     subscribe(listener) { listeners.add(listener); listener(state); return () => listeners.delete(listener); },
     load,
-    add() { if (state.entries.length < 2000) edit([...state.entries, { id: `knowstack-manual-${globalThis.crypto.randomUUID()}`, title: '', content: '' }]); },
-    update(id, field, value) { if (['title', 'content'].includes(field)) edit(state.entries.map(e => e.id === id ? { ...e, [field]: value } : e)); },
-    remove(id) { edit(state.entries.filter(e => e.id !== id)); },
+    add() {
+      if (!editable() || state.entries.length >= MAX_ENTRIES) return;
+      const entry = { id: `knowstack-manual-${globalThis.crypto.randomUUID()}`, title: '', content: '' };
+      edit([...state.entries, entry], [entry.id], true);
+    },
+    update(id, field, value) {
+      if (!editable() || !['title', 'content'].includes(field) || typeof value !== 'string' || !indices.has(id)) return;
+      const index = indices.get(id), previous = state.entries[index];
+      if (previous[field] === value) return;
+      const entries = state.entries.slice(); entries[index] = { ...previous, [field]: value };
+      edit(entries, [id]);
+    },
+    remove(id) {
+      if (!editable() || !indices.has(id)) return;
+      edit(state.entries.filter(entry => entry.id !== id), [id], true);
+    },
     async save() {
-      if (stopped || state.busy || !state.dirty || !basis || state.needsRefresh) return;
+      if (!editable() || !state.dirty || state.needsRefresh) return;
+      if (invalid.size) { publish({ error: MEMORY_ERRORS.INVALID_ENTRIES }); return; }
       if (!isCurrent(selection)) { follow(); return; }
       publish({ busy: true, error: '', message: '' });
       try {
-        const result = await access.save(basis, state.entries, context ? { selection, isCurrent: () => !stopped && isCurrent(selection) } : {});
+        const options = context ? { selection, isCurrent: () => !stopped && isCurrent(selection) } : {};
+        let result = await access.save(basis, state.entries, options);
+        // 只有明确的写前拒绝才换凭证；相同修订与原文都核对成功后最多继续一次。
+        if (result.status === 'failed' && ['READ_TOKEN_EXPIRED', 'STALE_BASIS'].includes(result.errorCode)) {
+          const target = context ? (await access.current(selection)).project : basis.project;
+          if (!isCurrent(selection) || target.key !== basis.project.key) throw fail('PANEL_CONTEXT_CHANGED');
+          const fresh = await access.read(target);
+          if ((fresh.revision ?? fresh.stamp) === (basis.revision ?? basis.stamp) && entryStamp(fresh.entries) === entryStamp(basis.entries)) {
+            basis = fresh;
+            result = await access.save(basis, state.entries, options);
+          }
+        }
         if (result.status === 'saved') {
           basis = result.basis;
-          publish({ entries: copy(basis.entries), dirty: false, message: '已保存记忆 · 回读验证成功' });
-        } else publish({ error: `${memoryMessage({code:result.errorCode,step:result.errorStep})}${result.status === 'unverified' ? ' 保存可能已发生，结果待确认。' : ''}`, needsRefresh: result.errorCode !== 'INVALID_ENTRIES' });
-      } catch { publish({ error: '保存结果待确认，请重新读取并核对，不要重复提交。', needsRefresh: true }); }
+          const entries = copy(basis.entries);
+          publish({ entries, dirty: false, ...reset(entries), message: '已保存记忆 · 回读验证成功' });
+        } else publish({ error: `${memoryMessage({code:result.errorCode,step:result.errorStep})}${result.status === 'unverified' ? ' 保存可能已发生，结果待确认。' : ''}`, needsRefresh: !['INVALID_ENTRIES', 'MEMORY_CAPACITY_EXCEEDED'].includes(result.errorCode) });
+      } catch (error) { publish({ error: error?.code ? memoryMessage(error) : '保存结果待确认，请重新读取并核对，不要重复提交。', needsRefresh: true }); }
       finally {
         publish({ busy: false });
         if (pendingFollow) { pendingFollow = false; follow(); }

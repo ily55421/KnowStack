@@ -185,3 +185,64 @@ test('startup load keeps records appended while the history read is still pendin
   assert.deepEqual(log.records().map(r => r.at), [500, 1500]);
   assert.deepEqual(log.restored().map(r => r.at), [500]);
 });
+
+test('startup flush, timer and stop wait for history before writing once', async () => {
+  const history = JSON.stringify(wait({ at: 500 }));
+  let releaseRead, scheduled;
+  const writes = [];
+  const log = createTimingLog({
+    fs: { readText: () => new Promise(resolve => { releaseRead = resolve; }), writeText: async (_path, text) => writes.push(text) },
+    flushMs: 50, setTimeout: fn => { scheduled = fn; return 1; }, clearTimeout: () => { scheduled = null; },
+  });
+  log.start();
+  await new Promise(resolve => setImmediate(resolve));
+  log.append(wait({ at: 1500 }));
+  const flushing = log.flush();
+  scheduled();
+  const stopping = log.stop();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(writes.length, 0);
+  releaseRead(history);
+  await Promise.all([flushing, stopping]);
+  assert.equal(writes.length, 1);
+  assert.deepEqual(parse(writes[0], 10).map(record => record.at), [500, 1500]);
+  assert.deepEqual(log.restored().map(record => record.at), [500]);
+  assert.equal(scheduled, null);
+});
+
+test('history read deadline preserves disk and ignores late data on shutdown', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let releaseRead;
+  const writes = [];
+  const log = createTimingLog({ fs: { readText: () => new Promise(resolve => { releaseRead = resolve; }), writeText: async (_path, text) => writes.push(text) }, flushMs: 0, loadTimeoutMs: 100 });
+  log.start();
+  await Promise.resolve();
+  log.append(wait({ at: 1500 }));
+  const stopped = log.stop();
+  t.mock.timers.tick(100);
+  assert.equal(await stopped, false);
+  assert.equal(log.status().reason, 'read_timeout');
+  releaseRead(JSON.stringify(wait({ at: 500 })));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(log.records().map(record => record.at), [1500]);
+  assert.equal(writes.length, 0);
+});
+
+test('diagnostic metadata is validated, tagged per load and preserved across reload', async () => {
+  const metadata = { schemaVersion: 1, pluginVersion: '0.9.0', instanceId: '12345678-1234-4234-8234-123456789abc' };
+  const fs = memoryFs();
+  const log = createTimingLog({ fs, flushMs: 0, ...metadata });
+  await log.load();
+  log.append(wait({ phase: 'queue_timeout', status: 'failed', errorCode: 'BRIDGE_TIMEOUT', projectPath: 'PRIVATE', sessionId: 'PRIVATE', content: 'PRIVATE' }));
+  log.append(bridge({ pendingReadJobs: 2, lastReadStartedAt: 1000 }));
+  await log.stop();
+  const restored = createTimingLog({ fs, flushMs: 0 });
+  await restored.load();
+  assert.equal(restored.records()[0].phase, 'queue_timeout');
+  for (const record of restored.records()) for (const [key, value] of Object.entries(metadata)) assert.equal(record[key], value);
+  assert.equal(restored.records()[1].pendingReadJobs, 2);
+  assert.doesNotMatch(fs.files.get(DEFAULT_PATH), /PRIVATE|projectPath|sessionId|content/);
+  for (const patch of [{ schemaVersion: 99 }, { pluginVersion: 'PRIVATE' }, { instanceId: 'PRIVATE' }, { phase: 'PRIVATE' }]) assert.equal(sanitize(wait(patch)), null);
+  for (const patch of [{ pendingReadJobs: 3 }, { pendingReadJobs: -1 }, { pendingReadJobs: 0.5 }, { lastReadStartedAt: 'PRIVATE' }]) assert.equal(sanitize(bridge(patch)), null);
+  assert.deepEqual(sanitize(wait()), wait());
+});

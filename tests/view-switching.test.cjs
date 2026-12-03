@@ -52,3 +52,15 @@ test('poll repairs missed activation and stop removes the event listener',async 
   const r=await rig(t);assert.ok(r.listeners.has('session:activated'));r.setActive('b');r.poll();await tick();assert.equal(r.editor.getState().projectKey,'b');
   r.client.stop();assert.ok(!r.listeners.has('session:activated'));const count=r.calls.length;r.activate('a');await tick();assert.equal(r.calls.length,count);
 });
+
+test('late old mode success cannot overwrite target modes or clear its pending refresh',async t=>{
+  const r=await rig(t),old=deferred(),latest=deferred();
+  r.holdMode(old);const oldPending=r.client.refresh();await tick();
+  r.holdMode(latest);r.activate('b');await tick();const current=r.client.refresh();
+  assert.equal(r.client.context.get().sessionId,'b');assert.equal(r.client.modes.getState().loaded,false);
+  old.resolve({autoSave:false,autoDelete:true});await oldPending;
+  assert.strictEqual(r.client.refresh(),current,'old finally must not release the new generation request');
+  assert.equal(r.client.modes.getState().loaded,false);assert.equal(r.client.modes.getState().error,'');
+  latest.resolve({autoSave:true,autoDelete:false});await current;
+  assert.equal(r.client.modes.getState().autoSave,true);assert.equal(r.client.modes.getState().autoDelete,false);assert.equal(r.client.modes.getState().loaded,true);
+});

@@ -311,19 +311,19 @@ test('service records queue and run separately, counts idle polls, and draws the
     },
   };
   const { lease } = await service.renderer('connect', { version: manifest.version });
-  const queuedAt = clock;
   const pending = service.read({}, { sessionId: 'a', turnId: 'turn1' });
   await tick();
   clock += 120; // pure queue time: the renderer has not looked at the queue yet
   const session = await service.renderer('next', { lease });
   assert.equal(session.operation, 'session');
-  assert.equal(session.expiresAt - queuedAt, 5000, 'a read job must draw the short read budget');
+  assert.equal(session.expiresAt - clock, 5000, '读取执行预算从领取时开始，不包含排队时间');
   clock += 40; // host work inside the job
   await service.renderer('report', { lease, id: session.id, result: await runNativeJob(bridge, session) });
   await tick(); // the read job is only queued once the session check resolves
   clock += 90;
   const read = await service.renderer('next', { lease });
   assert.equal(read.operation, 'read');
+  assert.equal(read.expiresAt - clock, 5000, '读取执行预算从领取时开始，不包含排队时间');
   clock += 30;
   await service.renderer('report', { lease, id: read.id, result: await runNativeJob(bridge, read) });
   assert.equal((await pending).status, 'read');
@@ -338,14 +338,14 @@ test('service records queue and run separately, counts idle polls, and draws the
   assert.equal(after.log, null, 'no log was injected, so the panel is told persistence is off');
 });
 
-test('reads time out on the short budget while a write job keeps the long one', async t => {
+test('reads time out in the queue while a write job keeps the long total budget', async t => {
   const sessions = { a: 'D:/alpha' };
   const groups = [{ id: 'ga', legacy: false, roots: [{ path: 'D:/alpha' }] }];
   const entries = [{ id: 'knowstack-' + 'a'.repeat(32), title: '标题', content: '正文内容。' }];
   const config = { autoSave: true, projectModes: '{}' };
   const service = createService({
     getSettings: async () => clone(config), setSettings: async partial => Object.assign(config, partial),
-    rpcTimeout: 30000, readTimeout: 300,
+    rpcTimeout: 30000, readTimeout: 300, queueTimeout: 300,
   });
   t.after(() => service.stop());
   const { runNativeJob } = await native;
@@ -359,7 +359,7 @@ test('reads time out on the short budget while a write job keeps the long one', 
     },
   };
   const { lease } = await service.renderer('connect', { version: manifest.version });
-  // Nobody pumps: the session job times out on the read budget instead of stalling for 30 seconds.
+  // Nobody pumps: the session job times out on the queue budget instead of stalling for 30 seconds.
   const timedOut = await service.read({}, { sessionId: 'a', turnId: 'turn1' });
   assert.equal(timedOut.errorCode, 'BRIDGE_TIMEOUT');
   assert.equal(timedOut.status, 'failed', 'a timed-out read is not a write outcome, so never `unverified`');

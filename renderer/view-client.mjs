@@ -19,8 +19,8 @@ export function createViewClient(bridge, { schedule = setInterval, unschedule = 
         if (stopped || epoch !== generation) return;
         if (!next?.sessionId || !normalizePath(next.projectPath)) throw fail('NO_PANEL_PROJECT');
         requestedKey = identity(next);
-        if (next.sessionId !== selection?.sessionId || normalizePath(next.projectPath) !== selection?.projectPath) {
-          selection = Object.freeze({ sessionId: next.sessionId, projectPath: normalizePath(next.projectPath), contextVersion: ++version });
+        if (next.sessionId !== selection?.sessionId || normalizePath(next.projectPath) !== selection?.projectPath || next.storageKey !== selection?.storageKey) {
+          selection = Object.freeze({ sessionId: next.sessionId, projectPath: normalizePath(next.projectPath), storageKey: next.storageKey, backend: next.backend, contextVersion: ++version });
           contextError = ''; cached = null; publishMode({loaded:false,error:''}); for (const fn of contexts) fn();
         }
         return selection;
@@ -30,8 +30,12 @@ export function createViewClient(bridge, { schedule = setInterval, unschedule = 
         const selected = await contextPending;
         if (stopped || epoch !== generation) return;
         if (!changing) {
-          const value = await invoke('memory.mode',{action:'get',sessionId:selected.sessionId});
-          if (epoch === generation && same(selected)) publishMode({...value,loaded:true,error:''});
+          try {
+            const value = await invoke('memory.mode',{action:'get',sessionId:selected.sessionId});
+            if (epoch === generation && same(selected)) publishMode({...value,loaded:true,error:''});
+          } catch {
+            if (epoch === generation && same(selected)) publishMode({loaded:false,error:'无法读取项目开关，请刷新核对。'});
+          }
         }
       } catch (error) {
         if (stopped || epoch !== generation) return;

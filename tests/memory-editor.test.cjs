@@ -106,6 +106,36 @@ test('local queue serializes manual and Agent work, survives failure, unload pre
   await assert.rejects(r.access.run(() => { throw Error('failure'); })); await r.access.projects();
   const queued = r.access.run(() => { throw Error('should not run'); }); r.access.stop(); await assert.rejects(queued, /UNLOADED/);
 });
+test('keyed memory work runs different keys in parallel', async t => {
+  const r = await rig(t); const events = []; let releaseA, releaseB;
+  const a = r.access.run(async () => {
+    events.push('a-start'); await new Promise(resolve => { releaseA = resolve; }); events.push('a-end');
+  }, 'group:ga');
+  const b = r.access.run(async () => {
+    events.push('b-start'); await new Promise(resolve => { releaseB = resolve; }); events.push('b-end');
+  }, 'group:gb');
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['a-start', 'b-start']);
+  releaseB(); await b; assert.deepEqual(events, ['a-start', 'b-start', 'b-end']);
+  releaseA(); await a; assert.deepEqual(events, ['a-start', 'b-start', 'b-end', 'a-end']);
+});
+test('keyed memory work preserves same-key order and unkeyed work stays globally serial', async t => {
+  const r = await rig(t); const events = []; let releaseKey, releaseGlobal;
+  const firstKey = r.access.run(async () => {
+    events.push('key-1-start'); await new Promise(resolve => { releaseKey = resolve; }); events.push('key-1-end');
+  }, 'group:ga');
+  const secondKey = r.access.run(() => { events.push('key-2'); }, 'group:ga');
+  const firstGlobal = r.access.run(async () => {
+    events.push('global-1-start'); await new Promise(resolve => { releaseGlobal = resolve; }); events.push('global-1-end');
+  });
+  const secondGlobal = r.access.run(() => { events.push('global-2'); });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual(events, ['key-1-start', 'global-1-start']);
+  releaseKey(); await Promise.all([firstKey, secondKey]);
+  assert.deepEqual(events, ['key-1-start', 'global-1-start', 'key-1-end', 'key-2']);
+  releaseGlobal(); await Promise.all([firstGlobal, secondGlobal]);
+  assert.deepEqual(events, ['key-1-start', 'global-1-start', 'key-1-end', 'key-2', 'global-1-end', 'global-2']);
+});
 test('double save is collapsed by busy state; edits are blocked while saving', async t => {
   const r = await rig(t); await r.controller.load(); r.controller.update('old', 'content', '一次保存');
   const first = r.controller.save(); r.controller.remove('old'); await r.controller.save(); await first;
@@ -259,4 +289,39 @@ test('session move during pinned editor initial read is rejected before displayi
   const r=await rig(t,{context,reminder:{projectKey:'group:ga',memory:old},session:id=>({id,projectPath:path}),hook({key}){if(move&&key==='projectGroupMemoryGet'){path='d:/b';move=false;}}});
   await r.controller.load();assert.equal(r.controller.getState().loaded,false);assert.deepEqual(r.controller.getState().entries,[]);
   assert.equal(r.writes().length,0);assert.ok(r.controller.getState().error);
+});
+
+test('editing tracks only the changed entry and reverting edits or new entries clears dirty', async t => {
+  const {createMemoryEditor}=await mod; let untouchedReads=0;
+  const entries=Array.from({length:2000},(_,i)=>({id:'item-'+i,title:'标题'+i,get content(){if(i)untouchedReads++;return '正文'+i;}}));
+  const project={key:'group:large'},editor=createMemoryEditor({projects:async()=>[project],read:async()=>({project,entries,stamp:'baseline'})});
+  t.after(()=>editor.stop());await editor.load();untouchedReads=0;
+  const unchanged=editor.getState().entries[1000];
+  for(let i=0;i<50;i++)editor.update('item-0','content','修改'+i);
+  assert.equal(untouchedReads,0);assert.equal(editor.getState().entries[1000],unchanged);assert.equal(editor.getState().dirty,true);
+  editor.update('item-0','content','正文0');assert.equal(editor.getState().dirty,false);
+  editor.remove('item-1999');assert.equal(editor.getState().dirty,true);
+  await editor.load();editor.remove('item-1999');editor.add();const id=editor.getState().entries.at(-1).id;
+  editor.remove(id);assert.equal(editor.getState().dirty,true);
+  await editor.load();editor.remove('item-1999');await editor.load();assert.equal(editor.getState().dirty,false);
+});
+test('new entry validation recovers without refresh and add-then-remove is clean',async t=>{
+  const r=await rig(t);await r.controller.load();r.controller.add();const id=r.controller.getState().entries.at(-1).id;
+  assert.equal(r.controller.getState().invalidCount,1);
+  r.controller.update(id,'title','字'.repeat(25));r.controller.update(id,'content','合规正文');
+  assert.ok(r.controller.validation(id).title);await r.controller.save();assert.equal(r.writes().length,0);
+  r.controller.update(id,'title','合规标题');assert.equal(r.controller.getState().invalidCount,0);
+  r.controller.remove(id);assert.equal(r.controller.getState().dirty,false);assert.equal(r.controller.getState().invalidCount,0);
+});
+test('expired editor credentials are refreshed once only when the original revision is unchanged',async t=>{
+  const {createMemoryEditor}=await mod;
+  for(const mode of ['unchanged','changed','unverified']){
+    let reads=0,attempts=0;const project={key:'group:a'};
+    const access={projects:async()=>[project],read:async()=>({project,entries:[old],stamp:'token-'+ ++reads,revision:mode==='changed'&&reads>1?'new-revision':'original'}),
+      save:async(basis,entries)=>{attempts++;return attempts===1?{status:mode==='unverified'?'unverified':'failed',errorCode:mode==='unverified'?'BRIDGE_TIMEOUT':'READ_TOKEN_EXPIRED'}:{status:'saved',basis:{...basis,entries}};}};
+    const editor=createMemoryEditor(access);t.after(()=>editor.stop());await editor.load();editor.update('old','content','保留我的草稿');await editor.save();
+    assert.equal(attempts,mode==='unchanged'?2:1);assert.equal(editor.getState().entries[0].content,'保留我的草稿');
+    assert.equal(editor.getState().dirty,mode!=='unchanged');
+    if(mode!=='unchanged')assert.equal(editor.getState().needsRefresh,true);
+  }
 });

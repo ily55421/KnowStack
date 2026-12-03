@@ -62,9 +62,10 @@ function mountStats(bridge, doc) {
     const merged = mergeSnapshots(data?.timings);
     const waits = mergeWaits(data?.waits);
     const poll = data?.poll ?? null;
+    const readState = data?.readState ?? null;
     const log = data?.log ?? null;
     const logText = !log ? '未启用'
-      : log.enabled ? `${log.path}（已写入 ${int(log.lines)} 行）`
+      : log.enabled ? `${log.path}（保留 ${int(log.lines)} 行）`
       : `${log.path}（写入不可用：${log.reason ?? 'unknown'}，仅保留内存）`;
     body.replaceChildren();
     if (!merged.count && !waits.count) { note('本次插件加载内还没有记录到原生记忆调用。等 Agent 调用记忆工具或手动保存后再展开查看。', true); return; }
@@ -72,8 +73,7 @@ function mountStats(bridge, doc) {
     const refresh = doc.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新';
     const copy = doc.createElement('button'); copy.type = 'button'; copy.textContent = '复制 JSON';
     const json = doc.createElement('textarea'); json.className = 'ks-stats-json'; json.readOnly = true; json.setAttribute('aria-label', '调用耗时统计 JSON');
-    const build = () => JSON.stringify({ ipc: merged, queueWaits: waits, poll, log, jobs: data?.jobs ?? null, blocked: data?.blocked ?? null }, null, 2);
-    json.value = build();
+    const build = () => JSON.stringify({ ipc: merged, queueWaits: waits, timeoutStages: Object.fromEntries(timeoutStages), poll, readState, log, jobs: data?.jobs ?? null, blocked: data?.blocked ?? null }, null, 2);
     refresh.onclick = () => { if (!busy) void load(); };
     copy.onclick = async () => {
       try { await bridge.invoke('clipboard.writeText', { text: json.value }); copy.textContent = '已复制'; }
@@ -81,16 +81,20 @@ function mountStats(bridge, doc) {
       setTimeout(() => { copy.textContent = '复制 JSON'; }, 2000);
     };
     actions.append(refresh, copy);
+    const timeoutStages = new Map();
+    for (const wait of data?.waits ?? []) if (wait.errorCode === 'BRIDGE_TIMEOUT' && ['queue_timeout', 'claimed_timeout'].includes(wait.phase)) {
+      timeoutStages.set(wait.phase, (timeoutStages.get(wait.phase) ?? 0) + 1);
+    }
+    const timeoutRows = [...timeoutStages].map(([phase, count]) => ['timeoutStage', phase, int(count)]);
+    json.value = build();
     body.append(actions,
       table(doc, '宿主桥调用（按通道）', ['通道', '次数', '总耗时 ms', '平均 ms', '最大 ms', '失败'],
         merged.byKey.map(a => [a.key, int(a.count), num(a.totalMs), num(a.avgMs), num(a.maxMs), int(a.failures)])),
-      // Queue and run are separated on purpose: adding them together hides which half is the polling
-      // interval and which half is real host work.
       table(doc, '作业等待（排队 = 入队到被领取；执行 = 领取到结果返回）', ['操作', '次数', '排队平均 ms', '执行平均 ms', '总平均 ms', '排队最大 ms', '失败'],
         waits.byOperation.map(a => [a.operation, int(a.count), num(a.avgQueueMs), num(a.avgRunMs), num(a.avgMs), num(a.maxQueueMs), int(a.failures)])),
-      waits.byStatus.length || waits.byErrorCode.length
-        ? table(doc, '失败明细（status 与安全错误码，不含任何正文）', ['类别', '值', '次数'],
-            [...waits.byStatus.map(s => ['status', s.status, int(s.count)]), ...waits.byErrorCode.map(e => ['errorCode', e.errorCode, int(e.count)])])
+      waits.byStatus.length || waits.byErrorCode.length || timeoutRows.length
+        ? table(doc, '失败明细（状态、安全错误码及超时阶段；不含正文）', ['类别', '值', '次数'],
+            [...waits.byStatus.map(s => ['status', s.status, int(s.count)]), ...waits.byErrorCode.map(e => ['errorCode', e.errorCode, int(e.count)]), ...timeoutRows])
         : doc.createElement('p'),
       doc.createElement('hr'),
       table(doc, '汇总', ['指标', '值'], [
@@ -100,12 +104,15 @@ function mountStats(bridge, doc) {
         ['排队平均 / 最大', `${num(waits.avgQueueMs)} / ${num(waits.maxQueueMs)} ms`],
         ['执行平均 / 最大', `${num(waits.avgRunMs)} / ${num(waits.maxRunMs)} ms`],
         ['轮询（调用 / 空转 / 领取）', poll ? `${int(poll.calls)} / ${int(poll.idle)} / ${int(poll.claimed)}` : '—'],
+        ['最近一次 Renderer 领取', poll?.lastClaimAt ? new Date(poll.lastClaimAt).toLocaleString() : '—'],
+        ['最近读作业快照（未决 / 最近启动）', readState?.pendingReadJobs == null ? '—' : `${readState.pendingReadJobs} / ${readState.lastReadStartedAt ? new Date(readState.lastReadStartedAt).toLocaleString() : '—'}`],
         ['统计时间跨度', span(merged.since, merged.until)],
         ['当前排队作业 / 已阻断目标', `${int(data?.jobs)} / ${int(data?.blocked)}`],
         ['计时日志', logText],
       ]),
       json);
   };
+
   async function load() {
     if (busy) return; busy = true;
     note('正在读取调用统计…');

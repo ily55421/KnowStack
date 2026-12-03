@@ -9,3 +9,6 @@ Thumbs.db
 
 # 调用耗时诊断的持久化日志（timing-log.js 写入），运行时产物，不是插件源码
 .knowstack/
+
+# 未设置 PI scratch 时的项目本地测试产物
+Temp/

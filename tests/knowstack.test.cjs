@@ -17,12 +17,13 @@ async function rig(t, options = {}) {
   const groups = [{ id: 'ga', legacy: false, roots: [{path:'D:/alpha'}] }, { id:'gb', legacy:false, roots:[{path:'D:/beta'}] }];
   const stores = new Map([['ga', clone(options.entries ?? [old])], ['gb', []]]);
   const revisions = new Map(); const calls = [];
-  const config = { autoSave: options.autoSave ?? true, projectModes: '{}' };
+  const config = { autoSave: options.autoSave ?? true, projectModes: '{}', ...(options.storageBackend ? { storageBackend: options.storageBackend } : {}) };
   let clock = Date.now();
   const service = createService({
     getSession: options.nativeSession ? undefined : async ({sessionId}) => ({sessionId,projectPath:sessions[sessionId],source:'created'}),
     getSettings: async () => clone(config), setSettings: async partial => Object.assign(config, partial),
-    now: () => clock, rpcTimeout: options.rpcTimeout ?? 1000,
+    now: () => clock, rpcTimeout: options.rpcTimeout ?? 1000, powerContext: options.powerContext ?? null,
+    ...(options.routeCheckMs ? { routeCheckMs: options.routeCheckMs } : {}),
   });
   t.after(() => service.stop());
   const keys=['sessionGet','projectGroupList','projectGroupMemoryGet','projectGroupMemorySave','projectMemoryGet','projectMemorySave'];
@@ -62,16 +63,18 @@ async function rig(t, options = {}) {
     advance:ms=>{clock+=ms;}, writes:()=>calls.filter(c=>c.key.endsWith('Save'))};
 }
 
-test('0.8.1 manifest declares formal docked view, stats channel and the narrow log scope',()=>{
-  assert.equal(manifest.version,'0.8.1'); assert.equal(manifest.main,'main.js');
+test('0.9.9 manifest declares independent route refresh, real-path auto routing and narrow log scope',()=>{
+  assert.equal(manifest.version,'0.9.9'); assert.equal(manifest.main,'main.js');
   assert.deepEqual(manifest.contributes.agentTools.map(t=>t.name),['read_memory','remember','report_outdated_memory','update_memory','delete_memory']);
   assert.ok(manifest.permissions.includes('ui.view'));assert.equal(manifest.contributes.views[0].entry,'renderer/memory-view.html');
-  // The only widened permissions are the two needed to persist the timing log, and both are scoped
-  // to one workspace file — never the whole tree, and never the host's own data directory.
+  // File permissions stay scoped to the two workspace files: the diagnostic log and the
+  // directory-identity map. Never the whole tree, and never the host's own data directory.
   assert.deepEqual(manifest.permissions.filter(p=>/^fs\./.test(p)).sort(),['fs.read','fs.write']);
-  assert.equal(manifest.fs.read.root,'workspace');assert.deepEqual(manifest.fs.read.scope,['.knowstack/timings.jsonl']);
-  assert.deepEqual(manifest.fs.write.scope,['.knowstack/timings.jsonl']);
-  assert.ok(!manifest.permissions.some(p=>/^net\.|^desktop\./.test(p)));
+  assert.equal(manifest.fs.read.root,'workspace');
+  assert.deepEqual(manifest.fs.read.scope,['.knowstack/timings.jsonl','.knowstack/service-ids.json']);
+  assert.deepEqual(manifest.fs.write.scope,['.knowstack/timings.jsonl','.knowstack/service-ids.json']);
+  assert.ok(manifest.permissions.includes('net.fetch')); assert.deepEqual(manifest.net.domains,['127.0.0.1','localhost']);
+  assert.ok(!manifest.permissions.some(p=>/^net\.anyHost$|^desktop\./.test(p)));
   assert.deepEqual(manifest.contributes.agentExtensions,['knowstack-extension.js']);
   assert.equal(manifest.contributes.settings.find(x=>x.key==='autoSave').default,true);
   assert.equal(manifest.contributes.settings.some(x=>x.key==='projectModes'),false);
@@ -79,10 +82,10 @@ test('0.8.1 manifest declares formal docked view, stats channel and the narrow l
   assert.ok(manifest.rendererCallMethods.includes('stats'),'timing diagnostics channel not declared');
   assert.ok(!manifest.permissions.some(p => /^session\./.test(p)));
 });
-test('stable IDs, concise validation, no credential or unknown-field acceptance',()=>{
-  assert.equal(validateItems([lesson])[0].id,validateItems([{...lesson,title:'新标题'}])[0].id);
-  for(const items of [[{...lesson,title:'字'.repeat(25)}],[{...lesson,content:'字'.repeat(301)}],[{...lesson,content:'token=abcdefghijklmnopqrstuvwxyz'}],[{...lesson,extra:true}]]) assert.throws(()=>validateItems(items));
-  assert.deepEqual(validateItems([]),[]);
+test('stable IDs, concise validation, no credential or unknown-field acceptance',async()=>{
+  assert.equal((await validateItems([lesson]))[0].id,(await validateItems([{...lesson,title:'新标题'}]))[0].id);
+  for(const items of [[{...lesson,title:'字'.repeat(25)}],[{...lesson,content:'字'.repeat(301)}],[{...lesson,content:'token=abcdefghijklmnopqrstuvwxyz'}],[{...lesson,extra:true}]]) await assert.rejects(validateItems(items));
+  assert.deepEqual(await validateItems([]),[]);
 });
 test('no candidates means no session read, bridge call or write',async t=>{
   const r=await rig(t); const result=await r.service.remember({items:[]},{});
@@ -439,7 +442,7 @@ test('start reminder and end automatic save coexist without deleting the origina
 });
 test('long turn refreshes expired opening basis and preserves a concurrent user memory before saving',async t=>{
   const r=await rig(t);const opening=await r.read();r.advance(300001);
-  await assert.rejects(r.remember(opening),/Read current native memory/);
+  await assert.rejects(r.remember(opening),/Read current configured project memory/);
   r.stores.get('ga').push({id:'user-extra',title:'用户新增约定',content:'长任务期间用户新增的约定必须保留。'});
   const closing=await r.read();assert.equal(closing.entries.length,2);
   assert.equal((await r.remember(closing)).status,'saved');assert.equal(r.stores.get('ga').length,3);
@@ -526,4 +529,286 @@ test('editor displays the existing host project name instead of its directory pa
   const result=await r.pump(r.service.editor({action:'read'},r.ctx()));
   assert.equal(result.status,'read');assert.equal(result.project.name,'用户重命名的项目');
   assert.equal(result.project.path,'d:/alpha');assert.equal(r.writes().length,0);
+});
+
+test('append capacity is checked after deduplication and before any native save', async t => {
+  const entries = n => Array.from({length:n},(_,i)=>({id:'existing-'+i,title:'条目'+i,content:'内容'+i}));
+  for (const [count, items] of [[2000,[lesson]],[1999,[lesson,{title:'另一条',content:'另一条新的记忆'}]]]) {
+    const r = await rig(t,{entries:entries(count)}), result = await r.remember(await r.read(),items);
+    assert.equal(result.errorCode,'MEMORY_CAPACITY_EXCEEDED'); assert.equal(result.status,'failed');
+    assert.equal(r.writes().length,0); assert.equal((await r.read()).entries.length,count);
+  }
+  const full = await rig(t,{entries:[{id:'existing',...lesson},...entries(1999)]});
+  assert.equal((await full.remember(await full.read())).status,'skipped'); assert.equal(full.writes().length,0);
+  const room = await rig(t,{entries:entries(1999)});
+  assert.equal((await room.remember(await room.read())).status,'saved'); assert.equal(room.stores.get('ga').length,2000);
+});
+test('native bridge independently refuses an append that would exceed capacity', async t => {
+  const r = await rig(t,{entries:Array.from({length:2000},(_,i)=>({id:'entry-'+i,title:'旧条目'+i,content:'旧内容'+i}))});
+  const job = {operation:'read',sessionId:'a',projectPath:'D:/alpha',expiresAt:Date.now()+1000};
+  const basis = await r.native.runNativeJob(r.bridge,job);
+  const result = await r.native.runNativeJob(r.bridge,{...job,operation:'append',binding:basis.binding,stamp:basis.stamp,items:await validateItems([lesson])});
+  assert.equal(result.status,'failed'); assert.equal(result.errorCode,'MEMORY_CAPACITY_EXCEEDED'); assert.equal(r.writes().length,0);
+});
+test('editor validation rejects changed invalid fields without consuming the token', async t => {
+  const r = await rig(t), context={sessionId:'a',turnId:'editor:a'};
+  const basis=await r.pump(r.service.editor({action:'read'},context));
+  for (const patch of [{title:'字'.repeat(25)},{content:'字'.repeat(301)},{title:'标题\n换行'},{content:'token=abcdefghijklmnopqrstuvwxyz'}]) {
+    const result=await r.pump(r.service.editor({action:'save',readToken:basis.readToken,entries:[{...old,...patch}]},context));
+    assert.equal(result.errorCode,'INVALID_ENTRIES'); assert.equal(r.writes().length,0);
+  }
+  const result=await r.pump(r.service.editor({action:'save',readToken:basis.readToken,entries:[{...old,content:'修正后的正文'}]},context));
+  assert.equal(result.status,'replaced'); assert.equal(r.writes().length,1);
+});
+test('legacy long fields remain readable and can be repaired one field at a time', async t => {
+  const legacy={id:'legacy',title:'字'.repeat(25),content:'字'.repeat(301)}, r=await rig(t,{entries:[legacy,old]}), context=r.ctx();
+  let basis=await r.pump(r.service.editor({action:'read'},context));
+  let result=await r.pump(r.service.editor({action:'save',readToken:basis.readToken,entries:[legacy,{...old,content:'只改另一条'}]},context));
+  assert.equal(result.status,'replaced'); assert.deepEqual(r.stores.get('ga')[0],legacy);
+  basis=await r.pump(r.service.editor({action:'read'},context));
+  result=await r.pump(r.service.editor({action:'save',readToken:basis.readToken,entries:[{...legacy,title:'修正标题'},r.stores.get('ga')[1]]},context));
+  assert.equal(result.status,'replaced'); assert.equal(r.stores.get('ga')[0].content,legacy.content);
+});
+test('expired editor token is explicitly rejected even when no other request sweeps it',async t=>{
+  const r=await rig(t),context=r.ctx(),basis=await r.pump(r.service.editor({action:'read'},context)); r.advance(300001);
+  const result=await r.pump(r.service.editor({action:'save',readToken:basis.readToken,entries:[{...old,content:'过期提交'}]},context));
+  assert.equal(result.errorCode,'READ_TOKEN_EXPIRED'); assert.equal(result.status,'failed'); assert.equal(r.writes().length,0);
+});
+test('waiting renderer is awakened by enqueue without waiting for the idle timeout',async t=>{
+  const r=await rig(t); let settled=false;
+  const next=r.service.renderer('next',{lease:r.lease,waitMs:1000}).then(job=>{settled=true;return job;});
+  await tick(); assert.equal(settled,false);
+  const reading=r.service.read({},r.ctx()),job=await next;
+  assert.equal(job.operation,'read');
+  await r.service.renderer('report',{lease:r.lease,id:job.id,result:await r.native.runNativeJob(r.bridge,job)});
+  assert.equal((await reading).status,'read');
+  const waiting=r.service.renderer('next',{lease:r.lease,waitMs:1000});
+  await r.service.stop(); assert.equal(await waiting,null);
+});
+test('idle long poll is bounded and concurrent waiters cannot claim the same task',async t=>{
+  const r=await rig(t);
+  assert.equal(await r.service.renderer('next',{lease:r.lease,waitMs:5}),null);
+  const polls=[r.service.renderer('next',{lease:r.lease,waitMs:1000}),r.service.renderer('next',{lease:r.lease,waitMs:1000})];
+  const reading=r.service.read({},r.ctx()),jobs=await Promise.all(polls),job=jobs.find(Boolean);
+  assert.equal(jobs.filter(Boolean).length,1);
+  await r.service.renderer('report',{lease:r.lease,id:job.id,result:await r.native.runNativeJob(r.bridge,job)});
+  assert.equal((await reading).status,'read');
+});
+
+test('formal view refreshes an expired editor token but never overwrites a changed revision',async t=>{
+  const {createViewClient}=await import('../renderer/view-client.mjs');
+  const {createMemoryEditor}=await import('../renderer/memory-editor.mjs');
+  for(const concurrent of [false,true]) {
+    const r=await rig(t),context={sessionId:'a',turnId:'editor:a'};
+    const client=createViewClient({async invoke(channel,args){
+      if(channel==='memory.context')return{sessionId:'a',projectPath:'D:/alpha'};
+      if(channel==='memory.mode')return{autoSave:true,autoDelete:false};
+      if(channel==='memory.editor')return r.pump(r.service.editor(args,context));
+      throw Error('Unexpected test channel');
+    }},{schedule:()=>0,unschedule(){}});
+    const editor=createMemoryEditor(client.access,{context:client.context});t.after(()=>{editor.stop();client.stop();});
+    await editor.load();editor.update(old.id,'content','长时间编辑后的草稿');r.advance(300001);
+    if(concurrent)r.stores.get('ga')[0].content='另一窗口的新原文';
+    await editor.save();assert.equal(r.writes().length,concurrent?0:1);
+    assert.equal(editor.getState().entries[0].content,'长时间编辑后的草稿');
+    assert.equal(editor.getState().dirty,concurrent);
+    if(concurrent)assert.equal(editor.getState().needsRefresh,true);
+  }
+});
+test('missing review receipts return explicit expiry only for read-only lookup',async t=>{
+  const r=await rig(t),args={lease:r.lease,sessionId:'a',batchId:'missing',action:'get'};
+  assert.equal((await r.service.renderer('review',args)).status,'expired');
+  await assert.rejects(r.service.renderer('review',{...args,action:'approve'}),/expired/);
+  assert.equal(r.writes().length,0);
+});
+
+test('Agent updates preserve unchanged legacy fields while rejecting new invalid values',async t=>{
+  const schema=manifest.contributes.agentTools.find(tool=>tool.name==='update_memory').schema.properties.items.items.properties;
+  assert.equal(schema.title.maxLength,undefined);assert.equal(schema.content.maxLength,undefined);
+  for(const [legacy,patch] of [
+    [{...old,title:'字'.repeat(25)},{content:'只修正正文'}],
+    [{...old,title:'旧\n标题'},{content:'只修正正文'}],
+    [{...old,title:''},{content:'只修正正文'}],
+    [{...old,content:'字'.repeat(301)},{title:'只修正标题'}],
+  ]) {
+    const r=await rig(t,{entries:[legacy]}),basis=await r.read(),item={memoryId:old.id,title:legacy.title,content:legacy.content,...patch,evidence:'已核对这次修改，只修正变化字段。'};
+    const result=await r.pump(r.service.update({readToken:basis.readToken,items:[item]},r.ctx()));
+    assert.equal(result.status,'updated');assert.equal(r.writes().length,1);
+    assert.deepEqual(r.stores.get('ga')[0],{id:old.id,title:item.title,content:item.content});
+    const fresh=await r.read();
+    await assert.rejects(r.pump(r.service.update({readToken:fresh.readToken,items:[{...item,title:'新'.repeat(25)}]},r.ctx())));
+    await assert.rejects(r.pump(r.service.update({readToken:fresh.readToken,items:[{...item,content:'新'.repeat(301)}]},r.ctx())));
+    assert.equal(r.writes().length,1);
+  }
+});
+test('一键同步把原生记忆并入 PowerContext，重复执行幂等且不改原生', async t => {
+  const store = []; const appended = [];
+  const powerContext = {
+    async read(owner) {
+      return { status: 'read', scopeId: 'scp-sync',
+        binding: { kind: 'powercontext', identity: 'sync', baseUrl: 'http://127.0.0.1:18473', projectPath: owner.projectPath, name: 'alpha' },
+        entries: store.map((entry, index) => ({ id: `p-${index}`, ...entry })), refs: {}, stamp: `stamp-${store.length}` };
+    },
+    async append(owner, basis, items) {
+      appended.push(...clone(items));
+      store.push(...items.map(({ title, content }) => ({ title, content })));
+      return { after: { ...basis, entries: store.map((entry, index) => ({ id: `p-${index}`, ...entry })), stamp: `stamp-${store.length}` }, saved: [], created: new Map() };
+    },
+  };
+  const r = await rig(t, { storageBackend: 'powercontext', powerContext });
+  const first = await r.pump(r.service.renderer('sync', { lease: r.lease, sessionId: 'a' }));
+  assert.equal(first.status, 'synced', JSON.stringify(first));
+  assert.equal(first.added, 1);
+  assert.equal(appended[0].title, old.title);
+  assert.equal(appended[0].content, old.content);
+
+  const second = await r.pump(r.service.renderer('sync', { lease: r.lease, sessionId: 'a' }));
+  assert.equal(second.added, 0);
+  assert.equal(second.duplicates, 1);
+  assert.equal(store.length, 1);
+  assert.equal(r.writes().length, 0, '同步不应改动原生记忆');
+});
+test('未选择 PowerContext 时同步被拒绝，不写任何后端', async t => {
+  const r = await rig(t);
+  const result = await r.pump(r.service.renderer('sync', { lease: r.lease, sessionId: 'a' }));
+  assert.equal(result.errorCode, 'SYNC_REQUIRES_POWERCONTEXT');
+  assert.equal(r.writes().length, 0);
+});
+test('同步遇到结果不明立即中止，并把该目标标记为待核对', async t => {
+  let calls = 0;
+  const powerContext = {
+    async read(owner) {
+      return { status: 'read', scopeId: 'scp-sync',
+        binding: { kind: 'powercontext', identity: 'sync', baseUrl: 'http://127.0.0.1:18473', projectPath: owner.projectPath, name: 'alpha' },
+        entries: [], refs: {}, stamp: 'stamp-0' };
+    },
+    async append() {
+      calls++;
+      throw Object.assign(new Error('timeout'), { code: 'POWERCONTEXT_TIMEOUT', powerContextAttempted: true });
+    },
+  };
+  const r = await rig(t, { storageBackend: 'powercontext', powerContext });
+  const first = await r.pump(r.service.renderer('sync', { lease: r.lease, sessionId: 'a' }));
+  assert.equal(first.status, 'unverified', JSON.stringify(first));
+  assert.equal(first.errorCode, 'POWERCONTEXT_TIMEOUT');
+  assert.equal(first.added, 0);
+  assert.equal(first.remaining, 0);
+  assert.equal(calls, 1);
+  const second = await r.pump(r.service.renderer('sync', { lease: r.lease, sessionId: 'a' }));
+  assert.equal(second.errorCode, 'PREVIOUS_WRITE_UNVERIFIED');
+  assert.equal(calls, 1, '待核对的目标必须阻止后续同步写入');
+  assert.equal(r.writes().length, 0);
+});
+function autoPower(readError = null, entries = []) {
+  return {
+    async read(owner) {
+      const error = typeof readError === 'function' ? readError() : readError;
+      if (error) throw Object.assign(new Error(error), { code: error });
+      return { status: 'read', scopeId: 'scp-auto',
+        binding: { kind: 'powercontext', identity: 'auto', baseUrl: 'http://127.0.0.1:18473', projectPath: owner.projectPath, name: 'alpha' },
+        entries: entries.map((entry, index) => ({ id: `p-${index}`, ...entry })), refs: {}, stamp: 'stamp-auto' };
+    },
+  };
+}
+test('自动模式在服务正常时路由到 PowerContext，并在读取结果里标注 route', async t => {
+  const r = await rig(t, { storageBackend: 'auto', powerContext: autoPower(null, [{ title: '远端条目', content: '来自 PowerContext。' }]) });
+  const read = await r.read();
+  assert.equal(read.status, 'read', JSON.stringify(read));
+  assert.equal(read.backend, 'powercontext');
+  assert.equal(read.configuredBackend, 'auto');
+  assert.equal(read.route, 'auto');
+  assert.equal(read.fallbackReason, undefined);
+  assert.equal(r.calls.length, 0, '健康时不应读取原生记忆');
+});
+test('自动模式下服务不可达时降级到原生并标注原因', async t => {
+  const r = await rig(t, { storageBackend: 'auto', powerContext: autoPower('POWERCONTEXT_UNAVAILABLE') });
+  const read = await r.read();
+  assert.equal(read.status, 'read', JSON.stringify(read));
+  assert.equal(read.backend, 'native');
+  assert.equal(read.route, 'auto-fallback');
+  assert.equal(read.fallbackReason, 'POWERCONTEXT_UNAVAILABLE');
+  assert.ok(read.entries.some(entry => entry.id === old.id), '降级后应读到原生记忆');
+});
+test('自动模式降级期间写入只进原生，恢复后旧读取凭证失效', async t => {
+  let healthy = false;
+  const r = await rig(t, { storageBackend: 'auto',
+    powerContext: autoPower(() => healthy ? null : 'POWERCONTEXT_UNAVAILABLE') });
+  const degraded = await r.read();
+  assert.equal(degraded.route, 'auto-fallback');
+  const saved = await r.remember(degraded);
+  assert.equal(saved.status, 'saved', JSON.stringify(saved));
+  assert.equal(r.writes().length, 1, '降级期间的新记忆必须落到原生');
+  healthy = true;
+  r.advance(31000);
+  const recovered = await r.read();
+  assert.equal(recovered.backend, 'powercontext');
+  assert.equal(recovered.route, 'auto');
+  await assert.rejects(r.remember(degraded), /Read current configured project memory/);
+});
+test('显式 PowerContext 不可达时仍失败关闭，绝不回退原生', async t => {
+  const r = await rig(t, { storageBackend: 'powercontext',
+    powerContext: { health: async () => ({ ok: false, code: 'POWERCONTEXT_UNAVAILABLE' }),
+      async read() { throw Object.assign(new Error('down'), { code: 'POWERCONTEXT_UNAVAILABLE' }); } } });
+  const read = await r.read();
+  assert.equal(read.errorCode, 'POWERCONTEXT_UNAVAILABLE');
+  assert.equal(r.calls.length, 0, '显式模式不得读取原生记忆');
+});
+test('未设置 storageBackend 时默认是自动路由', async t => {
+  const r = await rig(t, { powerContext: autoPower(null, [{ title: '远端条目', content: '来自 PowerContext。' }]) });
+  const read = await r.read();
+  assert.equal(read.status, 'read', JSON.stringify(read));
+  assert.equal(read.configuredBackend, 'auto', '默认必须是自动模式');
+  assert.equal(read.route, 'auto');
+  assert.equal(read.backend, 'powercontext');
+});
+test('后台定时释放降级结论后，真实读取恢复时自动切回 PowerContext', async t => {
+  let healthy = false, attempts = 0;
+  const powerContext = {
+    async read(owner) {
+      attempts += 1;
+      if (!healthy) throw Object.assign(new Error('down'), { code: 'POWERCONTEXT_UNAVAILABLE' });
+      return { status: 'read', scopeId: 'scp-auto',
+        binding: { kind: 'powercontext', identity: 'auto', baseUrl: 'http://127.0.0.1:18473', projectPath: owner.projectPath },
+        entries: [], refs: {}, stamp: 'stamp-auto' };
+    },
+  };
+  const r = await rig(t, { powerContext, routeCheckMs: 5 });
+  const first = await r.read();
+  assert.equal(first.route, 'auto-fallback', '服务不可用时应先降级');
+  healthy = true;
+  await new Promise(resolve => setTimeout(resolve, 60));
+  await new Promise(resolve => setTimeout(resolve, 60));
+  assert.ok(attempts >= 1, '必须先经过真实读取才能确认降级');
+  const after = await r.read();
+  assert.ok(attempts >= 2, '释放降级结论后必须重新尝试真实 PowerContext 读取');
+  assert.equal(after.backend, 'powercontext');
+  assert.equal(after.route, 'auto');
+});
+test('后端设置可保存新的回环 Local Server 地址并拒绝非回环地址', async t => {
+  const r = await rig(t, { storageBackend: 'native' });
+  const saved = await r.service.renderer('backend', { lease: r.lease, action: 'set', powerContextBaseUrl: 'http://127.0.0.1:18481/' });
+  assert.equal(saved.powerContextBaseUrl, 'http://127.0.0.1:18481');
+  assert.equal(r.config.storageBackend, 'native', '只改地址不得改变后端选择');
+  await assert.rejects(r.service.renderer('backend', { lease: r.lease, action: 'set', powerContextBaseUrl: 'http://example.com:18473' }),
+    { code: 'POWERCONTEXT_INVALID_URL' });
+  await assert.rejects(r.service.renderer('backend', { lease: r.lease, action: 'set', powerContextBaseUrl: 'http://127.0.0.1:18481/path' }),
+    { code: 'POWERCONTEXT_INVALID_URL' });
+  assert.equal(r.config.powerContextBaseUrl, 'http://127.0.0.1:18481', '非法地址不得覆盖有效设置');
+});
+test('自动模式忽略独立健康探测失败，只用正式 PowerContext 读取决定路由', async t => {
+  let healthCalls = 0;
+  const powerContext = autoPower(null, [{ title: '远端', content: '正式 API 可读。' }]);
+  powerContext.health = async () => { healthCalls += 1; throw new Error('host GET probe failed'); };
+  const r = await rig(t, { storageBackend: 'auto', powerContext });
+  const read = await r.read();
+  assert.equal(read.backend, 'powercontext', '健康探测失败不得覆盖正式 API 的成功');
+  assert.equal(healthCalls, 0, '自动路由不得再调用独立健康探测');
+});
+test('自动模式遇到未授权或权限拒绝时失败关闭，不降级到原生', async t => {
+  for (const code of ['POWERCONTEXT_UNAUTHORIZED', 'POWERCONTEXT_PERMISSION_DENIED']) {
+    const r = await rig(t, { storageBackend: 'auto', powerContext: autoPower(code) });
+    const read = await r.read();
+    assert.equal(read.errorCode, code);
+    assert.equal(r.calls.length, 0, '鉴权失败不得静默读取原生');
+  }
 });

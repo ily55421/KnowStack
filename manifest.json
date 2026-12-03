@@ -2,30 +2,31 @@
   "schemaVersion": 1,
   "id": "local.project-memory-api-probe",
   "name": "KnowStack",
-  "version": "0.8.1",
-  "description": "Native long-term project memory: durable facts, repository and conversation indexes, evidenced updates and opt-in autonomous deletion.",
+  "version": "0.9.9",
+  "description": "Unified long-term project memory with PI native storage or an optional local PowerContext backend.",
   "author": "KnowStack",
   "main": "main.js",
   "renderer": "renderer/knowstack.mjs",
-  "permissions": ["agent.tool.register", "agent.extension", "renderer.extension", "ui.view", "fs.read", "fs.write"],
+  "permissions": ["agent.tool.register", "agent.extension", "renderer.extension", "ui.view", "fs.read", "fs.write", "net.fetch"],
   "rendererActions": ["plugin.call"],
-  "rendererCallMethods": ["connect", "next", "report", "mode", "review", "projects", "outdated", "authorize", "stats"],
+  "rendererCallMethods": ["connect", "next", "report", "mode", "review", "projects", "backend", "editor", "outdated", "authorize", "stats", "sync"],
   "activationEvents": ["onStartup"],
   "engines": { "piDesktop": ">=0.20.1" },
   "fs": {
-    "read": { "root": "workspace", "scope": [".knowstack/timings.jsonl"] },
-    "write": { "root": "workspace", "scope": [".knowstack/timings.jsonl"] }
+    "read": { "root": "workspace", "scope": [".knowstack/timings.jsonl", ".knowstack/service-ids.json"] },
+    "write": { "root": "workspace", "scope": [".knowstack/timings.jsonl", ".knowstack/service-ids.json"] }
   },
+  "net": { "domains": ["127.0.0.1", "localhost"] },
   "i18n": {
     "en": {
       "name": "KnowStack",
-      "description": "Reusable project facts and knowledge indexes in native memory, with always-available updates and opt-in autonomous deletion.",
-      "safetyNotes": "Auto-save defaults ON; model deletion defaults OFF and is independently controlled per project. Evidence-based updates are always available. Uses the native store only, fixed trusted Renderer channels, snapshot checks and read-back. No network, database access, host edits or elevated session permissions. Whole-list native saves are not atomic across other windows. The docked view uses the ordinary ui.view permission and requires a normal reload/grant on first upgrade. Timing diagnostics persist to one file inside the current workspace (.knowstack/timings.jsonl) under the narrow manifest.fs declaration; they hold only channel names, durations and safe error codes, never memory content, project paths or session IDs, and persistence degrades silently when no workspace is open."
+      "description": "Reusable project facts and knowledge indexes managed by KnowStack, using native storage or local PowerContext.",
+      "safetyNotes": "Auto routing is the default: PowerContext when the local service is reachable, native otherwise; a background probe refreshes the route every 10 seconds. The Local Server URL is editable in Settings, accepts loopback HTTP only, and changing it invalidates old read tokens and pending approvals. Auto mode uses the real PowerContext read path for reachability and falls back only on unavailable/timeout, not a separate health probe; inputs and backend selects use the same host elevated theme variables as the settings surface; Settings displays the loaded plugin version. Backend route status refreshes independently even when project scanning fails, preventing stale fallback state. Optional PowerContext uses net.fetch only to loopback HTTP endpoints; no automatic migration or dual writes; the settings page can manually sync the current project native memory into PowerContext (add-only, never edit or delete). Each trusted current PI session directory has its own pi-desktop/workspace binding and dedicated Scope. The identity is a 32-character id stored in the project's .knowstack/service-ids.json: the workspace's own id follows the directory (copying or moving the folder together with that file keeps the same memory), while sibling roots of the same project group keep their own path-keyed ids. That file is authoritative — a clone or copy that carries it shares the original project's memory until the file is removed, so treat it like a secret. A missing or malformed file fails closed instead of silently minting a new identity. Existing bindings are reused; never use Default Scope. An explicitly selected PowerContext never falls back to native; only the user-selected auto mode may fall back (connection failure, 5xx, unauthorized), and it always labels the effective route and reason in both the settings page and tool results. This isolation is per-Scope data partitioning, not access control: the local server runs single-user without authentication by default, so any local process holding a Scope ID can read that Scope. When the server enforces Access, requests carry a Bearer token read only from the KNOWSTACK_POWERCONTEXT_TOKEN environment variable (never stored in plugin settings); a rejected token fails closed and never falls back to native storage. Backend changes invalidate read tokens and pending approvals. Updates use current Artifact ETags; deletion uses forgotten lifecycle with state versions. Writes are serialized and read back; uncertain or partial writes block subsequent writes to the same target. Auto-save defaults ON and autonomous deletion OFF. No direct database access, host edits or elevated session permissions. Native whole-list saves are not atomic across windows. Timing diagnostics contain no memory text, project paths or session IDs and persist only in .knowstack/timings.jsonl. New network permission requires ordinary reload/grant."
     },
     "zh-CN": {
       "name": "知栈 · KnowStack",
-      "description": "原生长期项目记忆：仓库与约束、稳定决策、会话索引；支持按 ID 修改和可关闭的模型自主删除。",
-      "safetyNotes": "自动保存默认开启，模型自主删除默认关闭，可按项目控制；有证据的原条目修改始终可用。只用原生记忆与固定 Renderer 通道，不联网、不读写数据库、不改宿主、不申请更广会话权限。写入先比对快照、后回读，但宿主整表保存不能保证跨窗口原子性。内嵌侧栏声明普通 ui.view 权限，首次升级需正常 reload 并由宿主确认，不绕过授权。调用耗时诊断在当前工作区内写入单一文件 .knowstack/timings.jsonl，由 manifest.fs 窄范围声明；只含通道名、耗时与安全错误码，不含记忆正文、项目路径或会话 ID。未打开工作区时静默降级，不影响记忆读写。"
+      "description": "统一管理长期项目记忆：PI 原生存储或可选 PowerContext 本机后端，复用项目隔离、人工确认与回读校验。",
+      "safetyNotes": "默认使用「自动」路由（PowerContext 可用时优先，否则 PI 原生），插件每 10 秒在后台探测一次并动态切换；Local Server 地址可在设置页修改，仅接受本机回环 HTTP 地址，保存后使旧读取凭证与待审批候选失效；自动模式改用正式 PowerContext 读取判定可达性，仅不可达/超时降级，不再依赖独立健康探测；输入框与后端下拉框使用与设置面板一致的宿主 elevated 主题变量；设置页显示当前加载版本；项目扫描失败时仍独立刷新后端路由，避免旧降级状态滞留；可选 PowerContext 仅通过 net.fetch 连接本机回环 HTTP 地址，不自动迁移、不双写；设置页可手动把当前项目的原生记忆「只新增」地同步到 PowerContext。可信 PI 会话当前匹配到的每个项目目录分别使用 pi-desktop/workspace binding 和独立 Scope。目录身份是写在项目内 .knowstack/service-ids.json 的 32 位 id：工作区自身的 id 跟随目录（连同该文件一起复制或搬走会沿用同一份记忆），同一项目组的次级根目录各用自己的路径键、保持隔离。该文件是权威身份——带着它克隆或复制的目录会共享原项目记忆，直到删除该文件，因此应视作敏感信息。文件缺失时正常发号；文件损坏时失败关闭，绝不静默换号。已有 binding 会复用，不使用 Default Scope。显式选择 PowerContext 时不回退原生；只有用户主动选择「自动」模式时，才在探测失败（连接失败、5xx、未授权）后自动改用 PI 原生，并在设置页与工具结果里标注实际路由和原因。该隔离是「按 Scope 的数据分区」，不是访问控制：本机 Server 默认单用户无鉴权，同机任何进程只要拿到 Scope ID 即可读取该 Scope。服务端开启 Access 强制模式后，请求会携带 Bearer 令牌，令牌只从 KNOWSTACK_POWERCONTEXT_TOKEN 环境变量读取（不写入插件设置）；令牌被拒绝即失败关闭，绝不回退原生存储。后端变化使读取凭证和待审批候选失效。修改使用真实 Artifact ETag，删除使用带 state_version 的 forgotten 生命周期；写入串行执行并回读，不确定或部分写入会阻止同目标后续写入。自动保存默认开、模型删除默认关。无直接数据库访问、宿主修改或更广会话权限；原生整表保存不能保证跨窗口原子性。诊断只写 .knowstack/timings.jsonl，不含记忆正文、项目路径和会话 ID。新增网络权限须正常重载并确认授权。"
     }
   },
   "contributes": {
@@ -34,7 +35,7 @@
     "agentTools": [
       {
         "name": "read_memory",
-        "description": "Read current native long-term project memory at the START of EVERY user turn and again before writing. Returns entries, a same-session/same-turn readToken valid for 5 minutes, autoSave and autoDelete. Reuse stable facts, repository/constraint and conversation indexes, not temporary progress. Failure is not empty memory.",
+        "description": "Read current configured long-term project memory at the START of EVERY user turn and again before writing. KnowStack uses one selected backend: PI native or local PowerContext. Returns backend, entries, a same-session/same-turn readToken valid for 5 minutes, autoSave and autoDelete. Reuse durable facts and indexes. Failure is not empty memory; never choose a Scope or bypass backend controls.",
         "risk": "low",
         "schema": { "type": "object", "properties": {}, "additionalProperties": false }
       },
@@ -87,21 +88,21 @@
       },
       {
         "name": "update_memory",
-        "description": "Update 1–3 existing native memories by ID when verified project facts change. Always available, no switch, independent of autoSave. Requires fresh same-session/same-turn readToken, title, concise complete content and evidence. Keep the ID and still-valid conditions. Never blank a memory to bypass deletion; do not retry an unverified write.",
+        "description": "Update 1–3 existing project memories in the selected backend by ID when verified facts change. Always available, independent of autoSave. Requires fresh same-session/same-turn readToken, title, complete content and evidence. Keep the ID and still-valid conditions. Never blank a memory to bypass deletion; do not retry an unverified write.",
         "risk": "high",
         "schema": { "type": "object", "properties": {
           "readToken": { "type": "string", "minLength": 1 },
           "items": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "object", "properties": {
             "memoryId": { "type": "string", "minLength": 1, "maxLength": 200 },
-            "title": { "type": "string", "minLength": 1, "maxLength": 24 },
-            "content": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "title": { "type": "string", "description": "Changed titles require 1–24 characters and no line breaks; an unchanged legacy title may be preserved against the read basis." },
+            "content": { "type": "string", "description": "Changed content requires 1–300 characters; unchanged legacy content may be preserved against the read basis." },
             "evidence": { "type": "string", "minLength": 1, "maxLength": 600 }
           }, "required": ["memoryId", "title", "content", "evidence"], "additionalProperties": false } }
         }, "required": ["readToken", "items"], "additionalProperties": false }
       },
       {
         "name": "delete_memory",
-        "description": "Autonomously delete 1–3 proven obsolete native memories by ID ONLY when the project's autoDelete switch is ON. Requires fresh same-session/same-turn readToken, specific reason and concrete evidence. Changed facts should be updated, not deleted. Age/non-use is not evidence. OFF: report_outdated_memory for user review; never enable the switch or simulate clicks. Wait for verified deleted receipt; never retry an unverified write.",
+        "description": "Autonomously delete 1–3 proven obsolete project memories in the selected backend by ID ONLY when autoDelete is ON. PowerContext deletion marks forgotten. Requires fresh same-session/same-turn readToken, specific reason and concrete evidence. Changed facts should be updated. OFF: report_outdated_memory for user review; never enable the switch or simulate clicks. Never retry an unverified write.",
         "risk": "high",
         "schema": { "type": "object", "properties": {
           "readToken": { "type": "string", "minLength": 1 },
@@ -115,7 +116,11 @@
     ],
     "settings": [
       { "key": "autoSave", "type": "boolean", "default": true, "title": "默认自动保存项目记忆", "description": "仅保存长期可复用的新知识；已有项目选择不变。关闭后可人工确认保存。" },
-      { "key": "autoDelete", "type": "boolean", "default": false, "title": "默认允许模型删除记忆", "description": "新项目默认值；已有项目独立控制。开启后模型可依据证据删除明确失效条目，不影响手动删除或始终可用的修改。" }
+      { "key": "autoDelete", "type": "boolean", "default": false, "title": "默认允许模型删除记忆", "description": "新项目默认值；已有项目独立控制。开启后模型可依据证据删除明确失效条目，不影响手动删除或始终可用的修改。" },
+      { "key": "storageBackend", "type": "string", "default": "native", "title": "记忆后端", "description": "native 使用 PI 原生项目记忆；powercontext 使用本机 PowerContext Server。切换后不会自动迁移或双写。" },
+      { "key": "nativeConcurrency", "type": "number", "default": 2, "title": "原生记忆并发数", "description": "仅 PI 原生记忆生效：同时执行的读写任务数，整数 1–4，默认 2。" },
+      { "key": "nativeReadTimeout", "type": "number", "default": 30000, "title": "原生记忆读取超时", "description": "仅 PI 原生记忆生效：单次读取超时时间，整数 5000–60000 毫秒（5–60 秒），默认 30000 毫秒。" },
+      { "key": "powerContextBaseUrl", "type": "string", "default": "http://127.0.0.1:18473", "title": "PowerContext Server 地址", "description": "仅允许本机回环地址，默认使用 Local Server。" }
     ]
   }
 }

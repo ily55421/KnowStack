@@ -56,24 +56,29 @@ test('native read jobs cap unresolved IPC and recover a slot only when it settle
   const success = id => ({ ok: true, data: { session: { id, projectPath: 'D:/a' } } });
   assert.equal((await run('expired', Date.now())).errorCode, 'EXPIRED_OR_UNLOADED');
   assert.equal(calls.length, 0);
-  for (const id of ['first', 'second']) {
+  const timedOut = [];
+  for (const id of ['first', 'second', 'third', 'fourth']) {
     const job = run(id);
+    await flush();
     t.mock.timers.tick(100);
-    assert.equal((await job).errorCode, 'EXPIRED_OR_UNLOADED');
+    timedOut.push(await job);
   }
+  assert.ok(timedOut.every(result => result.errorCode === 'EXPIRED_OR_UNLOADED'));
+  assert.deepEqual(timedOut.map(result => result.timings.pendingReadJobs), [1, 2, 3, 4]);
   let refused;
   void run('blocked').then(result => { refused = result; });
   await flush();
   assert.equal(refused?.errorCode, 'HOST_BUSY');
-  assert.deepEqual(calls.map(x => x.id), ['first', 'second']);
+  assert.equal(refused.timings.pendingReadJobs, 4);
+  assert.deepEqual(calls.map(x => x.id), ['first', 'second', 'third', 'fourth']);
 
   calls[0].resolve(success('first'));
   await flush();
   const healthy = run('healthy');
-  assert.deepEqual(calls.map(x => x.id), ['first', 'second', 'healthy']);
-  calls[2].resolve(success('healthy'));
+  assert.deepEqual(calls.map(x => x.id), ['first', 'second', 'third', 'fourth', 'healthy']);
+  calls[4].resolve(success('healthy'));
   assert.equal((await healthy).status, 'session');
-  calls[1].resolve(success('second'));
+  for (const call of calls.slice(1, 4)) call.resolve(success(call.id));
   await flush();
 });
 

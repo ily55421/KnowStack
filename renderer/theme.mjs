@@ -17,6 +17,9 @@ export const THEME_CSS = `
 .knowstack-editor footer,.knowstack-editor .km-mode-panel{border-color:var(--ks-line,var(--border-color,#d7e6ef))}
 .knowstack-memory-confirm button{background:var(--ks-secondary,var(--bg-secondary,#eaf3fb));border-color:var(--ks-line,var(--border-color,#d7e6ef))}
 .knowstack-settings .ks-done,.knowstack-editor .km-save,.knowstack-memory-confirm .km-confirm-accept{background:var(--ks-accent,#117bb4);color:var(--ks-accent-ink,white)}
+.knowstack-settings .ks-sync-box{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px}
+.knowstack-settings .ks-sync{background:var(--ks-accent,#117bb4);color:var(--ks-accent-ink,white)}
+.knowstack-settings .ks-sync[disabled]{background:var(--ks-track,#afc2d1);color:var(--ks-muted,var(--text-secondary,#527089))}
 .knowstack-settings .ks-switch{background:var(--ks-track,#afc2d1)}
 .knowstack-settings .ks-switch[aria-checked=true]{background:var(--ks-accent,#117bb4)}
 .knowstack-editor .km-mode-switch{background:var(--ks-track,var(--text-muted,#9baebe))}

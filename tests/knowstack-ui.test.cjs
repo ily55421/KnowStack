@@ -9,7 +9,7 @@ const root = path.join(__dirname, '..');
 const manifest = require('../manifest.json');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function rendererHarness(handler = async method => method === 'mode' ? {autoSave:false} : null, bridge) {
+async function rendererHarness(handler = async method => method === 'mode' ? {autoSave:false} : null, bridge, { poll = false } = {}) {
   const {unwrapResult,STATUS_LABELS}=await import('../renderer/receipt-state.mjs');
   const {SETTINGS_CSS}=await import('../renderer/settings-ui.mjs');
   const {createMemoryAccess}=await import('../renderer/memory-editor.mjs');
@@ -18,34 +18,37 @@ async function rendererHarness(handler = async method => method === 'mode' ? {au
   const {makeOutdatedCard,makeOutdatedEntry,createReminderEditor,OUTDATED_CSS}=await import('../renderer/outdated-ui.mjs');
   const source=fs.readFileSync(path.join(root,'renderer/knowstack.mjs'),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
   const values=[]; const deps=new Map(); const cleanups=new Map(); const effects=[];
-  let cursor=0; const intervals=new Set(); const registrations=[]; let disposed=0; const calls=[];
+  let cursor=0; const timeouts=new Set(); const registrations=[]; let disposed=0; let updates=0; const calls=[];
   const React={
     createElement:(type,props,...children)=>({type,props:props??{},children:children.flat()}),
-    useState(initial){const i=cursor++;if(!(i in values))values[i]=initial;return[values[i],v=>{values[i]=typeof v==='function'?v(values[i]):v;}];},
+    useState(initial){const i=cursor++;if(!(i in values))values[i]=typeof initial==='function'?initial():initial;return[values[i],v=>{updates++;values[i]=typeof v==='function'?v(values[i]):v;}];},
+    useRef(initial){const i=cursor++;if(!(i in values))values[i]={current:initial};return values[i];},
     useEffect(fn,next){const i=cursor++;const previous=deps.get(i);if(!previous||next.some((v,n)=>v!==previous[n])){deps.set(i,next);effects.push(()=>{cleanups.get(i)?.();cleanups.set(i,fn());});}},
   };
   const sandbox={module:{exports:{}},React,unwrapResult,STATUS_LABELS,SETTINGS_CSS,MEMORY_CSS,THEME_CSS,createMemoryAccess,makeOutdatedCard,makeOutdatedEntry,createReminderEditor,OUTDATED_CSS,
     piDesktop:bridge,
     runNativeJob:bridge ? (await import('../renderer/native-memory.mjs')).runNativeJob : async()=>{throw new Error('No native job expected in UI-only tests');},
     console,
-    setInterval(fn,ms){const timer={fn,ms,unref(){}};intervals.add(timer);return timer;},
-    clearInterval(timer){intervals.delete(timer);},
+    setTimeout(fn,ms){const timer={fn(){timeouts.delete(timer);return fn();},ms,unref(){}};timeouts.add(timer);return timer;},
+    clearTimeout(timer){timeouts.delete(timer);},
   };
   vm.runInNewContext(source+'\nmodule.exports={onLoad,onUnload,makeCard};',sandbox);
   const pi={
     dispatch:async(action,payload)=>{
       assert.equal(action,'plugin.call');calls.push(payload);
       if(payload.method==='connect'){assert.equal(payload.args.version,manifest.version);return{lease:'lease'};}
+      if(payload.method==='next'&&!poll)return null;
       return handler(payload.method,payload.args);
     },
     ui:{injectStyle(css){assert.match(css,/focus-visible/);return()=>{disposed++;};}},
     slots:{register(definition){registrations.push(definition);return()=>{disposed++;};}},
   };
   await sandbox.module.exports.onLoad(pi);
-  const component=registrations[0].component;
-  return {calls,intervals,registrations,
+  return {calls,timeouts,registrations,
+    runTimers(ms){for(const timer of [...timeouts])if(timer.ms===ms)timer.fn();},
+    stateUpdates:()=>updates,
     render(props, tool='read_memory'){cursor=0;const registration=registrations.find(r=>tool==='entryExtra'?r.slot===tool:r.toolName===tool);let tree=registration.component(props);const expand=node=>{if(!node||typeof node!=='object')return node;if(typeof node.type==='function')return expand(node.type(node.props));return{...node,children:node.children.map(expand)};};tree=expand(tree);while(effects.length)effects.shift()();return tree;},
-    cleanup(){for(const fn of cleanups.values())if(typeof fn==='function')fn();sandbox.module.exports.onUnload();},
+    cleanup(){for(const fn of cleanups.values())if(typeof fn==='function')fn();cleanups.clear();sandbox.module.exports.onUnload();},
     disposed:()=>disposed,
   };
 }
@@ -61,14 +64,25 @@ function text(tree) {
 const lesson={title:'缓存结构升级',content:'缓存结构升级后，必须清理旧缓存再运行。'};
 const manual={batchId:'batch',sessionId:'a',status:'awaiting_review',items:[lesson],saved:[],skipped:[]};
 const props=result=>({sessionId:'a',toolStatus:'success',toolResult:result});
+function deferred() {
+  let resolve,reject;
+  const promise=new Promise((yes,no)=>{resolve=yes;reject=no;});
+  return {promise,resolve,reject};
+}
+const reviews=(r,action)=>r.calls.filter(c=>c.method==='review'&&c.args.action===action);
 
 test('renderer loads only new cards, polls no write on load, disposes registrations',async()=>{
   const r=await rendererHarness();
   assert.deepEqual(r.registrations.filter(x=>x.slot==='toolCard').map(x=>x.toolName),['read_memory','remember','update_memory','delete_memory','report_outdated_memory']);
   assert.equal(r.registrations.filter(x=>x.slot==='entryExtra').length,1);
   assert.equal(r.calls.some(x=>['review','report'].includes(x.method)),false);
-  assert.equal(r.intervals.size,1);await [...r.intervals][0].fn();await tick();
-  assert.equal(r.calls.at(-1).method,'next');r.cleanup();assert.equal(r.intervals.size,0);assert.equal(r.disposed(),7);
+  await tick();
+  assert.equal(r.calls.filter(x=>x.method==='next').length,1,'首个领取立即启动');
+  assert.equal(r.calls.at(-1).args.waitMs,1000);
+  assert.equal(r.timeouts.size,1);assert.equal([...r.timeouts][0].ms,0);
+  r.runTimers(0);await tick();
+  assert.equal(r.calls.filter(x=>x.method==='next').length,2);
+  r.cleanup();assert.equal(r.timeouts.size,0);assert.equal(r.disposed(),7);
 });
 test('poll and shared memory queue recover from a hung read or session job', async t => {
   for (const operation of ['read', 'session']) await t.test(operation, async t => {
@@ -77,19 +91,23 @@ test('poll and shared memory queue recover from a hung read or session job', asy
     const hung = new Promise(resolve => { release = resolve; });
     const success = data => ({ ok: true, data });
     const session = id => success({ session: { id, projectPath: 'D:/a' } });
-    const invoked = [];
+    const invoked = []; let hungCalls = 0;
     const bridge = {
       channels: { invoke: { sessionGet: 'session', projectGroupList: 'groups', projectGroupMemoryGet: 'memory' } },
       invoke(channel, input) {
         invoked.push([channel, input?.id]);
-        if (channel === 'session') return input.id === 'hung' ? hung : session(input.id);
+        if (channel === 'session' && input.id === 'hung' && ++hungCalls === 1) return hung;
+        if (channel === 'session') return session(input.id);
         if (channel === 'groups') return success({ groups: [{ id: 'group', roots: [{ path: 'D:/a' }] }] });
         return success({ memory: { content: '', entries: [] } });
       },
     };
+    // session 作业按 sessionId 分车道，read 作业按项目路径分车道；同车道第二个作业必须排队。
     const jobs = [
       { id: 'first', operation, sessionId: 'hung', projectPath: 'D:/a', expiresAt: 1100 },
-      { id: 'following', operation: 'read', sessionId: 'healthy', projectPath: 'D:/a', expiresAt: 1300 },
+      operation === 'session'
+        ? { id: 'following', operation: 'session', sessionId: 'hung', projectPath: 'D:/a', expiresAt: 1300 }
+        : { id: 'following', operation: 'read', sessionId: 'healthy', projectPath: 'D:/a', expiresAt: 1300 },
     ];
     const reports = [];
     const r = await rendererHarness(async (method, args) => {
@@ -97,30 +115,93 @@ test('poll and shared memory queue recover from a hung read or session job', asy
       assert.equal(method, 'report');
       reports.push([args.id, args.result.status, args.result.errorCode]);
       return { accepted: args.id !== 'first' }; // 主进程可能已删除超时作业。
-    }, bridge);
+    }, bridge, { poll: true });
     try {
-      const poll = [...r.intervals][0].fn;
-      poll();
       await tick();
       assert.deepEqual(invoked, [['session', 'hung']]);
+      assert.ok(r.calls.filter(x => x.method === 'next').length >= 2, '领取循环应持续消费后续作业');
+      assert.equal(reports.length, 0);
       t.mock.timers.tick(99);
-      poll();
+      r.runTimers(0);
       await tick();
       assert.equal(reports.length, 0);
-      assert.equal(r.calls.filter(x => x.method === 'next').length, 1);
+      assert.deepEqual(invoked, [['session', 'hung']], '同项目后续作业必须等待 Renderer 车道释放');
 
       t.mock.timers.tick(1);
       await tick();
-      assert.deepEqual(reports, [['first', 'failed', 'EXPIRED_OR_UNLOADED'], ['following', 'read', undefined]]);
-      assert.deepEqual(invoked, [['session', 'hung'], ['session', 'healthy'], ['groups', undefined], ['memory', undefined]]);
+      r.runTimers(0);
+      await tick();
+      assert.deepEqual(reports, [['first', 'failed', 'EXPIRED_OR_UNLOADED'], ['following', operation, undefined]]);
+      assert.deepEqual(invoked, operation === 'session'
+        ? [['session', 'hung'], ['session', 'hung']]
+        : [['session', 'hung'], ['session', 'healthy'], ['groups', undefined], ['memory', undefined]]);
 
       t.mock.timers.setTime(1000); // 即使墙钟回拨，迟到的成功响应也不能继续作业。
       release(session('hung'));
       await tick();
-      assert.equal(invoked.length, 4);
+      assert.equal(invoked.length, operation === 'session' ? 2 : 4);
       assert.equal(reports.length, 2);
     } finally { r.cleanup(); }
   });
+});
+test('poll starts reads for different projects concurrently', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const hung = deferred();
+  const success = data => ({ ok: true, data });
+  const session = id => success({ session: { id, projectPath: id === 'hung-a' ? 'D:/a' : 'D:/b' } });
+  const invoked = []; const reports = [];
+  const bridge = {
+    channels: { invoke: { sessionGet: 'session', projectGroupList: 'groups', projectGroupMemoryGet: 'memory' } },
+    invoke(channel, input) {
+      invoked.push([channel, input?.id]);
+      if (channel === 'session') return input.id === 'hung-a' ? hung.promise : session(input.id);
+      if (channel === 'groups') return success({ groups: [
+        { id: 'group-a', roots: [{ path: 'D:/a' }] },
+        { id: 'group-b', roots: [{ path: 'D:/b' }] },
+      ] });
+      return success({ memory: { content: '', entries: [] } });
+    },
+  };
+  const jobs = [
+    { id: 'first', operation: 'read', sessionId: 'hung-a', projectPath: 'D:/a', expiresAt: 1100 },
+    { id: 'second', operation: 'read', sessionId: 'healthy-b', projectPath: 'D:/b', expiresAt: 1100 },
+  ];
+  const r = await rendererHarness(async (method, args) => {
+    if (method === 'next') return jobs.shift();
+    assert.equal(method, 'report');
+    reports.push([args.id, args.result.status, args.result.errorCode]);
+    return { accepted: true };
+  }, bridge, { poll: true });
+  try {
+    await tick();
+    assert.deepEqual(invoked, [['session', 'hung-a'], ['session', 'healthy-b'], ['groups', undefined], ['memory', undefined]], 'A/B 两个不同项目的读取应同时开始');
+    assert.deepEqual(reports, [['second', 'read', undefined]], '不同绑定不应等待挂起的读取');
+    t.mock.timers.tick(100);
+    await tick();
+    assert.deepEqual(reports, [['second', 'read', undefined], ['first', 'failed', 'EXPIRED_OR_UNLOADED']]);
+    hung.resolve(session('hung-a'));
+    await tick();
+    assert.deepEqual(reports, [['second', 'read', undefined], ['first', 'failed', 'EXPIRED_OR_UNLOADED']], 'A 的迟到响应只能保留超时失败回执');
+    assert.equal(invoked.length, 4, '迟到响应不能继续已超时作业');
+  } finally { r.cleanup(); }
+});
+test('a next reply received after unload never executes native work', async () => {
+  const replies = []; let nativeCalls = 0;
+  const bridge = { channels: { invoke: {} }, invoke() { nativeCalls++; throw Error('卸载后不能执行原生调用'); } };
+  const r = await rendererHarness(async method => {
+    assert.equal(method, 'next');
+    const reply = deferred(); replies.push(reply); return reply.promise;
+  }, bridge, { poll: true });
+  try {
+    await tick();
+    assert.equal(replies.length, 1);
+    r.cleanup();
+    replies[0].resolve({ id: 'late', operation: 'read', sessionId: 'a', projectPath: 'D:/a', expiresAt: Date.now() + 10000 });
+    await tick();
+    assert.equal(nativeCalls, 0);
+    assert.equal(r.calls.filter(call => call.method === 'report').length, 0);
+    assert.equal(r.timeouts.size, 0);
+  } finally { r.cleanup(); }
 });
 test('manual card shows exact content, not success; approve changes only after reply',async()=>{
   const r=await rendererHarness(async(method,args)=>{
@@ -200,6 +281,24 @@ test('new main registers only formal tools and forwards trusted context',async()
   await sandbox.module.exports.onUnload();assert.equal(stopped,1);assert.deepEqual(removed,manifest.contributes.agentTools.map(t=>t.name));
   await assert.rejects(sandbox.module.exports.onRendererCall('next',{}),/not loaded/);
 });
+test('sync renderer call resolves the session in the host and ignores renderer input', async () => {
+  const calls = [];
+  const source = fs.readFileSync(path.join(root, manifest.main), 'utf8');
+  const realRequire = createRequire(path.join(root, manifest.main));
+  const fakeService = { read() { return { status: 'read' }; }, remember() { return { status: 'skipped' }; }, update() { return { status: 'updated' }; },
+    delete() { return { status: 'deleted' }; }, reportOutdated() { return { status: 'reported' }; },
+    renderer(method, args) { calls.push({ method, args }); return { status: 'synced' }; }, stop() { return Promise.resolve(); } };
+  const state = { active: { sessionId: 'real-session', projectPath: 'd:/a', source: 'desktop' } };
+  const sandbox = { module: { exports: {} }, require: name => name === './memory-service.js' ? { createService: () => fakeService } : realRequire(name),
+    pi: { agent: { registerTool: async () => {}, unregisterTool: async () => {} }, session: { getActive: async () => state.active } } };
+  vm.runInNewContext(source, sandbox); await sandbox.module.exports.onLoad();
+  await sandbox.module.exports.onRendererCall('sync', { sessionId: 'spoofed', lease: 'lease' });
+  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ method: 'sync', args: { sessionId: 'real-session', lease: 'lease' } }]);
+  state.active = { projectPath: 'd:/a' };
+  await assert.rejects(sandbox.module.exports.onRendererCall('sync', {}), /NO_PANEL_PROJECT/);
+  assert.equal(calls.length, 1, '无活动会话时不得进入服务层');
+  await sandbox.module.exports.onUnload();
+});
 
 const warning={status:'reported',reportId:'report',sessionId:'a',items:[{memoryId:'old',title:'旧构建规则',content:'项目使用旧工具。',reason:'配置已迁移',evidence:'package.json 已核对',state:'pending'}],saved:[]};
 test('outdated card exposes only inspect and ignore, never delete or save',async()=>{
@@ -209,7 +308,7 @@ test('outdated card exposes only inspect and ignore, never delete or save',async
     assert.match(text(tree),/疑似过时/);assert.match(text(tree),/未修改原生记忆/);assert.match(text(tree),/依据（模型提供/);
     assert.deepEqual(nodes(tree,'button').map(n=>text(n)),['打开记忆并定位','本次忽略']);assert.equal(nodes(tree,'input').length,0);
     await nodes(tree,'button').find(n=>text(n)==='本次忽略').props.onClick();tree=r.render(p,'report_outdated_memory');
-    assert.match(text(tree),/本次已忽略/);assert.equal(nodes(tree,'button').length,0);assert.ok(r.calls.every(c=>['connect','outdated'].includes(c.method)));
+    assert.match(text(tree),/本次已忽略/);assert.equal(nodes(tree,'button').length,0);assert.ok(r.calls.every(c=>['connect','next','outdated'].includes(c.method)));
   }finally{r.cleanup();}
 });
 test('stale/moved reminder card cannot open and failed refresh keeps controls disabled',async()=>{
@@ -273,4 +372,182 @@ test('receipt markers inside fenced examples, indented code and quotes do not at
   const {finalReminderIds}=await import('../renderer/outdated-ui.mjs');
   for(const content of [`\`\`\`html\n${marker}\n\`\`\``,`~~~text\n${marker}\n~~~`,`    ${marker}`,`> ${marker}`])assert.deepEqual(finalReminderIds({role:'assistant',content}),[]);
   assert.deepEqual(finalReminderIds({role:'assistant',content:`\`\`\`\nexample\n\`\`\`\n${marker}`}),[finalId]);
+});
+
+test('long poll waits for the current reply and ignores a job arriving after unload',async()=>{
+  const pending=[];let nativeCalls=0;
+  const bridge={channels:{invoke:{}},invoke(){nativeCalls++;throw Error('卸载后不能执行原生调用');}};
+  const r=await rendererHarness(async(method,args)=>{
+    assert.equal(method,'next');assert.equal(args.waitMs,1000);
+    const reply=deferred();pending.push(reply);return reply.promise;
+  },bridge,{poll:true});
+  try{
+    await tick();assert.equal(pending.length,1);assert.equal(r.timeouts.size,0);
+    for(let i=0;i<3;i++){r.runTimers(0);r.runTimers(300);await tick();}
+    assert.equal(pending.length,1,'慢领取期间不能发出第二个 next');
+    pending[0].resolve(null);await tick();
+    assert.equal(pending.length,1);assert.equal([...r.timeouts][0].ms,0);
+    r.runTimers(0);await tick();assert.equal(pending.length,2);
+    r.cleanup();
+    pending[1].resolve({id:'late',operation:'read',sessionId:'a',projectPath:'D:/a',expiresAt:Date.now()+10000});
+    await tick();
+    assert.equal(nativeCalls,0);assert.equal(r.timeouts.size,0);
+    assert.equal(r.calls.filter(c=>c.method==='report').length,0);
+    assert.equal(pending.length,2);
+  }finally{r.cleanup();}
+});
+test('poll recovers after a rejected next without overlapping requests',async()=>{
+  let attempts=0;
+  const r=await rendererHarness(async method=>{
+    assert.equal(method,'next');
+    if(++attempts===1)throw Error('offline');
+    return null;
+  },undefined,{poll:true});
+  try{
+    await tick();assert.equal(attempts,1);
+    assert.equal(r.timeouts.size,1);assert.equal([...r.timeouts][0].ms,300);
+    r.runTimers(0);await tick();assert.equal(attempts,1);
+    r.runTimers(300);await tick();assert.equal(attempts,2);
+    assert.equal(r.timeouts.size,1);assert.equal([...r.timeouts][0].ms,0);
+  }finally{r.cleanup();}
+});
+test('slow review queries finish before the next query is scheduled',async()=>{
+  const slow=deferred();let gets=0;
+  const r=await rendererHarness(async(method,args)=>{
+    if(method==='mode')return{autoSave:false};
+    assert.equal(args.action,'get');
+    return ++gets===1?slow.promise:{...manual,status:'saved',items:[],saved:[lesson]};
+  });
+  const p=props(manual);
+  try{
+    r.render(p);await tick();assert.equal(gets,0);
+    r.runTimers(1000);await tick();assert.equal(gets,1);
+    for(let i=0;i<4;i++){r.runTimers(1000);await tick();}
+    assert.equal(gets,1,'跨越多个查询周期仍只允许一个在途查询');
+    assert.equal([...r.timeouts].filter(t=>t.ms===1000).length,0);
+    slow.resolve({...manual,status:'saving',items:[]});await tick();
+    assert.equal(nodes(r.render(p),'span')[0].props['data-state'],'saving');
+    assert.equal([...r.timeouts].filter(t=>t.ms===1000).length,1);
+    r.runTimers(1000);await tick();
+    assert.match(text(r.render(p)),/回读验证成功/);assert.equal(gets,2);
+    assert.equal([...r.timeouts].filter(t=>t.ms===1000).length,0);
+  }finally{r.cleanup();}
+});
+test('temporary review failures preserve the real state and recover through query-only retry',async t=>{
+  for(const status of ['awaiting_review','saving'])await t.test(status,async()=>{
+    const recovery=deferred();let gets=0;
+    const r=await rendererHarness(async(method,args)=>{
+      if(method==='mode')return{autoSave:false};
+      assert.equal(args.action,'get');
+      if(++gets<=2)throw Error('temporary disconnect');
+      return recovery.promise;
+    });
+    const p=props({...manual,status});
+    try{
+      r.render(p);await tick();
+      r.runTimers(1000);await tick();let tree=r.render(p);
+      assert.equal(nodes(tree,'span')[0].props['data-state'],status);
+      assert.match(text(tree),/暂时无法查询/);assert.doesNotMatch(text(tree),/过期|失效/);
+      assert.equal([...r.timeouts].filter(t=>t.ms===1000).length,1);
+      r.runTimers(1000);await tick();tree=r.render(p);assert.equal(gets,2,'临时失败后继续有节奏地查询');
+      const retry=nodes(tree,'button').find(n=>text(n)==='重试查询');assert.ok(retry);
+      const first=retry.props.onClick();const second=retry.props.onClick();
+      await tick();assert.equal(gets,3,'连续重试复用进行中的查询');
+      r.runTimers(1000);await tick();assert.equal(gets,3);
+      recovery.resolve({...manual,status:'saved',items:[],saved:[lesson]});
+      await Promise.all([first,second]);await tick();tree=r.render(p);
+      assert.match(text(tree),/回读验证成功/);assert.doesNotMatch(text(tree),/暂时无法查询/);
+      assert.equal(nodes(tree,'button').length,0);
+      assert.equal(reviews(r,'approve').length,0);assert.equal(reviews(r,'reject').length,0);
+    }finally{r.cleanup();}
+  });
+});
+test('late pre-action review replies and errors cannot replace approval or rejection results',async t=>{
+  for(const [action,status] of [['approve','saved'],['reject','rejected'],['approve','saving']]){
+    for(const late of ['reply','error'])await t.test(`${action}/${status}/${late}`,async()=>{
+      const old=deferred();
+      const r=await rendererHarness(async(method,args)=>{
+        if(method==='mode')return{autoSave:false};
+        if(args.action==='get')return old.promise;
+        assert.equal(args.action,action);
+        return{...manual,status,items:[],saved:status==='saved'?[lesson]:[]};
+      });
+      const p=props(manual);
+      try{
+        r.render(p);await tick();r.runTimers(1000);await tick();
+        const tree=r.render(p);
+        await nodes(tree,'button').find(n=>text(n)===(action==='approve'?'保存这些记忆':'不保存')).props.onClick();
+        // 故意在下一次渲染/Effect 清理之前送达旧响应，覆盖真实的竞争窗口。
+        if(late==='reply')old.resolve(manual);else old.reject(Error('late disconnect'));
+        await tick();const after=r.render(p);
+        assert.equal(nodes(after,'span')[0].props['data-state'],status);
+        assert.doesNotMatch(text(after),/暂时无法查询|过期|失效/);
+        assert.equal(reviews(r,'get').length,1);assert.equal(reviews(r,action).length,1);
+        assert.equal([...r.timeouts].filter(t=>t.ms===1000).length,status==='saving'?1:0);
+      }finally{r.cleanup();}
+    });
+  }
+});
+test('an explicit expired review stops polling and removes query retry controls',async()=>{
+  let gets=0;
+  const r=await rendererHarness(async(method,args)=>{
+    if(method==='mode')return{autoSave:false};
+    assert.equal(args.action,'get');
+    if(++gets===1)throw Error('offline');
+    return{...manual,status:'expired',items:[],saved:[]};
+  });
+  const p=props(manual);
+  try{
+    r.render(p);await tick();r.runTimers(1000);await tick();
+    assert.match(text(r.render(p)),/暂时无法查询/);
+    r.runTimers(1000);await tick();const tree=r.render(p);
+    assert.equal(nodes(tree,'span')[0].props['data-state'],'expired');assert.match(text(tree),/已过期/);
+    assert.equal(nodes(tree,'button').length,0);assert.doesNotMatch(text(tree),/暂时无法查询/);
+    for(let i=0;i<3;i++){r.runTimers(1000);await tick();}
+    assert.equal(gets,2);assert.equal([...r.timeouts].filter(t=>t.ms===1000).length,0);
+  }finally{r.cleanup();}
+});
+test('unmounted cards ignore late review queries and approval replies, including failures',async t=>{
+  for(const action of ['get','approve'])for(const outcome of ['success','error'])await t.test(`${action}/${outcome}`,async()=>{
+    const pending=deferred();
+    const r=await rendererHarness(async(method,args)=>{
+      if(method==='mode')return{autoSave:false};
+      assert.equal(args.action,action);return pending.promise;
+    });
+    const p=props(manual);
+    try{
+      r.render(p);await tick();let act;
+      if(action==='get')r.runTimers(1000);
+      else act=nodes(r.render(p),'button').find(n=>text(n)==='保存这些记忆').props.onClick();
+      await tick();assert.equal(reviews(r,action).length,1);
+      r.cleanup();const updates=r.stateUpdates();const calls=r.calls.length;
+      if(outcome==='success')pending.resolve({...manual,status:'saved',items:[],saved:[lesson]});
+      else pending.reject(Error('late offline'));
+      await act;await tick();
+      assert.equal(r.stateUpdates(),updates,'卸载后不能更新组件状态');
+      assert.equal(r.calls.length,calls);assert.equal(r.timeouts.size,0);
+    }finally{r.cleanup();}
+  });
+});
+test('an uncertain approval is never replayed by automatic or manual query retries',async()=>{
+  let gets=0;
+  const r=await rendererHarness(async(method,args)=>{
+    if(method==='mode')return{autoSave:false};
+    if(args.action==='approve')throw Error('approval reply lost');
+    assert.equal(args.action,'get');
+    if(++gets===1)throw Error('query offline');
+    return{...manual,status:'saved',items:[],saved:[lesson]};
+  });
+  const p=props(manual);
+  try{
+    r.render(p);await tick();
+    await nodes(r.render(p),'button').find(n=>text(n)==='保存这些记忆').props.onClick();
+    assert.match(text(r.render(p)),/操作未确认.*不要重复提交/);
+    r.runTimers(1000);await tick();let tree=r.render(p);
+    assert.match(text(tree),/暂时无法查询/);
+    await nodes(tree,'button').find(n=>text(n)==='重试查询').props.onClick();
+    tree=r.render(p);assert.match(text(tree),/回读验证成功/);
+    assert.equal(reviews(r,'approve').length,1);assert.equal(reviews(r,'get').length,2);
+    assert.equal(reviews(r,'reject').length,0);
+  }finally{r.cleanup();}
 });

@@ -4,13 +4,13 @@ import { unwrapResult, STATUS_LABELS } from './receipt-state.mjs';
 import { createProjectController } from './project-controls.mjs';
 import { installSettingsEntry, SETTINGS_CSS } from './settings-ui.mjs';
 import { createMemoryAccess } from './memory-editor.mjs';
+import { createServiceMemoryAccess } from './service-memory-access.mjs';
 import { installMemoryEntry, MEMORY_CSS } from './memory-ui.mjs';
 import { makeOutdatedCard, makeOutdatedEntry, createReminderEditor, OUTDATED_CSS } from './outdated-ui.mjs';
 import { THEME_CSS } from './theme.mjs';
-const VERSION = '0.8.1';
-// Idle poll interval. Kept at the previous value so an idle plugin costs exactly what it did
-// before; the win below is chaining, not a shorter idle period.
-const POLL_MS = 300;
+const VERSION = '0.9.9';
+// 领取失败后稍作等待；正常空队列由 next 的长轮询控制节奏。
+const POLL_RETRY_MS = 300;
 const h = React.createElement;
 let runtime;
 
@@ -22,6 +22,8 @@ export function makeCard(pi, call, projectController) {
     const [busy, setBusy] = React.useState(false);
     const [error, setError] = React.useState('');
     const [modeError, setModeError] = React.useState('');
+    const [reviewError, setReviewError] = React.useState('');
+    const review = React.useRef(null);
     const batchId = initial?.batchId;
     React.useEffect(() => { setState(initial); }, [props.toolResult]);
     React.useEffect(() => {
@@ -41,21 +43,60 @@ export function makeCard(pi, call, projectController) {
       return () => { cancelled = true; unsubscribe?.(); };
     }, [props.sessionId, props.toolStatus, initial?.sessionId]);
     React.useEffect(() => {
-      if (!batchId || !['awaiting_review', 'saving'].includes(state?.status)) return;
-      let cancelled = false;
-      const refresh = async () => {
-        try { const value = await call('review', { batchId, sessionId: props.sessionId, action: 'get' }); if (!cancelled) setState(value); }
-        catch { if (!cancelled) { setState({ status: 'expired', saved: [] }); setError('审核请求已失效；重载不会自动补写。'); } }
+      if (!batchId || props.toolStatus !== 'success' || !props.sessionId || (initial?.sessionId && initial.sessionId !== props.sessionId)) return;
+      const scope = { cancelled: false, version: 0, status: state?.status, timer: null, pending: null, writing: false };
+      review.current = scope;
+      setBusy(false); setReviewError('');
+      const waiting = () => ['awaiting_review', 'saving'].includes(scope.status);
+      const clearTimer = () => { clearTimeout(scope.timer); scope.timer = null; };
+      const schedule = () => {
+        if (scope.cancelled || scope.pending || scope.writing || scope.timer !== null || !waiting()) return;
+        scope.timer = setTimeout(() => { scope.timer = null; void refresh(); }, 1000);
+        scope.timer.unref?.();
       };
-      const timer = setInterval(refresh, 1000);
-      return () => { cancelled = true; clearInterval(timer); };
-    }, [batchId, props.sessionId, state?.status]);
+      const refresh = () => {
+        if (scope.cancelled || scope.writing || !waiting()) return;
+        if (scope.pending) return scope.pending;
+        clearTimer();
+        const version = scope.version;
+        scope.pending = Promise.resolve().then(() => call('review', { batchId, sessionId: props.sessionId, action: 'get' })).then(value => {
+          if (!value || typeof value.status !== 'string') throw new Error('Review status unavailable');
+          if (!scope.cancelled && version === scope.version) {
+            scope.status = value.status; setState(value); setReviewError('');
+          }
+        }).catch(() => {
+          if (!scope.cancelled && version === scope.version) setReviewError('审核状态暂时无法查询，将继续重试；也可重试查询。');
+        }).finally(() => { scope.pending = null; schedule(); });
+        return scope.pending;
+      };
+      Object.assign(scope, { schedule, refresh, clearTimer });
+      schedule();
+      return () => {
+        scope.cancelled = true; scope.version++; clearTimer();
+        if (review.current === scope) review.current = null;
+      };
+    }, [batchId, props.sessionId, props.toolStatus, initial?.sessionId]);
+    React.useEffect(() => {
+      const scope = review.current;
+      if (!scope) return;
+      scope.status = state?.status;
+      if (['awaiting_review', 'saving'].includes(scope.status)) scope.schedule();
+      else scope.clearTimer();
+    }, [batchId, props.sessionId, props.toolStatus, state?.status]);
     const act = async action => {
-      if (busy) return;
-      setBusy(true); setError('');
-      try { setState(await call('review', { batchId, sessionId: props.sessionId, action })); }
-      catch { setError('操作未确认，请检查原生记忆后再决定；不要重复提交。'); }
-      finally { setBusy(false); }
+      const scope = review.current;
+      if (busy || !scope || scope.cancelled || scope.writing) return;
+      // 使审批前发出的查询失效，迟到的回执不能覆盖审批结果。
+      scope.writing = true; scope.version++; scope.clearTimer();
+      setBusy(true); setError(''); setReviewError('');
+      try {
+        const value = await call('review', { batchId, sessionId: props.sessionId, action });
+        if (!scope.cancelled) { scope.status = value?.status; setState(value); }
+      } catch { if (!scope.cancelled) setError('操作未确认，请检查原生记忆后再决定；不要重复提交。'); }
+      finally {
+        scope.writing = false;
+        if (!scope.cancelled) { setBusy(false); scope.schedule(); }
+      }
     };
     const toggle = async () => {
       if (busy || mode === null) return;
@@ -86,13 +127,16 @@ export function makeCard(pi, call, projectController) {
       h('label', { className: 'knowstack-mode' },
         h('input', { type: 'checkbox', checked: mode === true, disabled: busy || mode === null, onChange: toggle }), '本项目自动保存'),
       h('small', null, mode === null ? (modeError ? '自动保存状态未确认，未判定为关闭。' : '正在核对项目自动保存状态…') : mode === true ? '已开启：只自动保存长期有效的新知识；修改始终可用，模型删除由独立开关控制。' : '已关闭：新记忆需确认；修改始终可用，模型删除由独立开关控制。'),
-      error || modeError ? h('p', { role: 'alert' }, error || modeError) : null);
+      error || modeError ? h('p', { role: 'alert' }, error || modeError) : null,
+      reviewError && ['awaiting_review', 'saving'].includes(data.status) ? h('div', null,
+        h('p', { role: 'alert' }, reviewError),
+        h('button', { type: 'button', disabled: busy, onClick: () => review.current?.refresh() }, '重试查询')) : null);
   };
 }
 
 export async function onLoad(pi) {
   onUnload();
-  const state = { stopped: false, busy: false, disposers: [], timer: null };
+  const state = { stopped: false, polling: false, activeJobs: 0, disposers: [], timer: null };
   runtime = state;
   const dispatch = (method, args) => pi.dispatch('plugin.call', { method, args });
   const { lease } = await dispatch('connect', { version: VERSION });
@@ -104,12 +148,12 @@ export async function onLoad(pi) {
   let projectController;
   const memoryAccess = createMemoryAccess(globalThis.piDesktop);
   state.disposers.push(() => memoryAccess.stop());
-  const reminderEditor = globalThis.document ? createReminderEditor(pi, memoryAccess) : null;
+  const reminderEditor = globalThis.document ? createReminderEditor(pi, createServiceMemoryAccess(call)) : null;
   state.disposers.push(() => reminderEditor?.stop());
   if (globalThis.document) {
     projectController = createProjectController({ bridge: globalThis.piDesktop, call });
     state.disposers.push(() => projectController.stop());
-    state.disposers.push(installSettingsEntry(pi, projectController));
+    state.disposers.push(installSettingsEntry(pi, projectController, document, VERSION));
   }
   const component = makeCard(pi, call, projectController);
   state.disposers.push(pi.ui.injectStyle(`
@@ -132,29 +176,50 @@ ${THEME_CSS}
   };
   state.disposers.push(pi.slots.register({ slot: 'toolCard', toolName: 'report_outdated_memory', component: makeOutdatedCard(React, call, openReminder) }));
   state.disposers.push(pi.slots.register({ slot: 'entryExtra', component: makeOutdatedEntry(React, call, openReminder) }));
-  const poll = async () => {
-    if (state.stopped || state.busy) return;
-    state.busy = true;
-    let handed = false;
-    try {
-      const job = await call('next');
-      if (!job || state.stopped) return;
-      handed = true;
-      const result = await memoryAccess.run(() => runNativeJob(globalThis.piDesktop, job, { isStopped: () => state.stopped, authorize: async job => (await call('authorize', { id: job.id })).allowed }));
-      if (!state.stopped) await call('report', { id: job.id, result });
-    } catch { /* The waiting tool times out safely; do not retry a native write or expose private host errors. */ }
-    finally { state.busy = false; }
-    // Chain as soon as a job was handed over. One tool call queues several jobs, and letting the
-    // second wait a full tick is added latency with no extra host cost. An idle queue falls back
-    // to the interval, so this never becomes a busy loop.
-    if (handed && !state.stopped) void poll();
+  const lanePath = value => {
+    const path = String(value ?? '').replaceAll('\\\\', '/').replace(/\/+$/, '');
+    return /^[a-z]:\//i.test(path) ? path.toLowerCase() : path;
   };
-  state.timer = setInterval(() => { void poll(); }, POLL_MS);
-  state.timer.unref?.();
+  const jobLane = job => {
+    if (job.operation === 'session') return `session:${job.sessionId}`;
+    if (job.binding?.identity) return `${job.binding.kind}:${lanePath(job.binding.identity)}`;
+    if (job.projectGroupId) return `${job.projectGroupLegacy === true ? 'legacy' : 'group'}:${lanePath(job.projectGroupId)}`;
+    return `path:${lanePath(job.projectPath)}`;
+  };
+  const schedule = delay => {
+    if (state.stopped || state.polling || state.timer !== null) return;
+    state.timer = setTimeout(() => { state.timer = null; void poll(); }, delay);
+    state.timer.unref?.();
+  };
+  const poll = async () => {
+    if (state.stopped || state.polling) return;
+    state.polling = true;
+    state.timer = null;
+    let failed = false;
+    try {
+      while (!state.stopped) {
+        const job = await call('next', { waitMs: 1000 });
+        if (!job || state.stopped) break;
+        state.activeJobs += 1;
+        void (async () => {
+          try {
+            const result = await memoryAccess.run(() => runNativeJob(globalThis.piDesktop, job, { isStopped: () => state.stopped, authorize: async job => (await call('authorize', { id: job.id })).allowed }), jobLane(job));
+            if (!state.stopped) await call('report', { id: job.id, result });
+          } catch { /* 不重放原生写入，也不暴露宿主的私有错误。 */ }
+          finally { state.activeJobs -= 1; schedule(0); }
+        })();
+      }
+    } catch { failed = true; /* 领取失败只重试领取，不重放作业。 */ }
+    finally {
+      state.polling = false;
+      if (!state.stopped) schedule(failed ? POLL_RETRY_MS : 0);
+    }
+  };
+  void poll();
 }
 export function onUnload() {
   if (!runtime) return;
-  runtime.stopped = true; clearInterval(runtime.timer);
+  runtime.stopped = true; clearTimeout(runtime.timer);
   for (const dispose of runtime.disposers) if (typeof dispose === 'function') dispose();
   runtime = null;
 }

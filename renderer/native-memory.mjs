@@ -1,5 +1,6 @@
 import { callHost } from './host-call.mjs';
 import { createIpcStats } from './ipc-stats.mjs';
+import { MAX_ENTRIES, cleanEntry, cleanEntries, checkCapacity } from '../memory-rules.mjs';
 // Fixed native-memory bridge. Whole-list writes are guarded and read back.
 export const normalizePath = value => {
   if (typeof value !== 'string') return '';
@@ -15,7 +16,7 @@ export function snapshot(response) {
   if (!memory || typeof memory.content !== 'string') throw fail('INVALID_MEMORY');
   if ((memory.entries == null || (Array.isArray(memory.entries) && !memory.entries.length)) && memory.content.trim()) throw fail('UNSTRUCTURED_MEMORY');
   const entries = memory.entries ?? [];
-  if (!Array.isArray(entries) || entries.length > 2000 || entries.some(e => !e ||
+  if (!Array.isArray(entries) || entries.length > MAX_ENTRIES || entries.some(e => !e ||
     Object.keys(e).some(k => !['id', 'title', 'content'].includes(k)) ||
     ['id', 'title', 'content'].some(k => typeof e[k] !== 'string' || e[k] !== e[k].trim()) || !e.id || !e.content) ||
     new Set(entries.map(e => e.id)).size !== entries.length) throw fail('NONCANONICAL_MEMORY');
@@ -48,12 +49,15 @@ export function filterNovel(entries, candidates) {
 
 // 只读作业每次只等待一个 IPC。保留两个位置，让一次挂起不阻止后续读取，
 // 同时限制永久挂起的调用数；超时不代表宿主 IPC 已取消。
-const MAX_PENDING_READ_JOBS = 2;
+const MAX_PENDING_READ_JOBS = 4;
 const pendingReadJobs = new WeakMap();
 
 export async function runNativeJob(bridge, job, options = {}) {
   const stats = createIpcStats({ limit: 200 });
-  const finish = result => ({ ...result, timings: stats.snapshot() });
+  let readState = null;
+  const finish = result => ({ ...result, timings: { ...stats.snapshot(), ...(readState ? {
+    pendingReadJobs: readState.pendingReadJobs, lastReadStartedAt: readState.lastReadStartedAt,
+  } : {}) } });
   // 可能写入的作业必须等待原流程退出，不能提前释放串行队列。
   if (job?.operation !== 'session' && job?.operation !== 'read') {
     return finish(await runNativeJobTimed(bridge, job, options, stats));
@@ -67,9 +71,11 @@ export async function runNativeJob(bridge, job, options = {}) {
   // 无 invoke 的 bridge 不占 IPC 位置，交给原有校验产生错误。
   const tracked = typeof bridge?.invoke === 'function';
   if (tracked) {
-    const pending = pendingReadJobs.get(bridge) ?? 0;
-    if (pending >= MAX_PENDING_READ_JOBS) return finish(failed('HOST_BUSY'));
-    pendingReadJobs.set(bridge, pending + 1);
+    readState = pendingReadJobs.get(bridge) ?? { pendingReadJobs: 0, lastReadStartedAt: null };
+    if (readState.pendingReadJobs >= MAX_PENDING_READ_JOBS) return finish(failed('HOST_BUSY'));
+    readState.pendingReadJobs += 1;
+    readState.lastReadStartedAt = Date.now();
+    pendingReadJobs.set(bridge, readState);
   }
   let timer;
   let expired = false;
@@ -80,10 +86,7 @@ export async function runNativeJob(bridge, job, options = {}) {
     }, remaining);
   });
   const inner = runNativeJobTimed(bridge, job, options, stats, () => expired).finally(() => {
-    if (!tracked) return;
-    const pending = pendingReadJobs.get(bridge);
-    if (pending === 1) pendingReadJobs.delete(bridge);
-    else pendingReadJobs.set(bridge, pending - 1);
+    if (tracked && readState) readState.pendingReadJobs = Math.max(0, readState.pendingReadJobs - 1);
   });
   try {
     return finish(await Promise.race([inner, deadline]));
@@ -103,20 +106,36 @@ async function runNativeJobTimed(bridge, job, options, stats, isExpired = () => 
     const session = response?.session;
     if (!session || session.id !== job.sessionId || !normalizePath(session.projectPath) ||
       session.source === 'remote' || session.remoteHostKey || session.remoteWorkspace) throw fail('SESSION_UNAVAILABLE');
-    return { sessionId: session.id, projectPath: normalizePath(session.projectPath), source: 'desktop' };
+    if (!job.projectMetadata) return { sessionId: session.id, projectPath: session.projectPath, source: 'desktop' };
+    const groupsResponse = await call('projectGroupList');
+    if (!Array.isArray(groupsResponse?.groups)) throw fail('INVALID_PROJECT_GROUPS');
+    const projectPath = normalizePath(session.projectPath);
+    const groups = groupsResponse.groups.filter(group => !group?.remote && !String(group?.primaryPath ?? '').startsWith('remote-project:') && Array.isArray(group?.roots) && group.roots.some(root => normalizePath(root?.path) === projectPath));
+    if (groups.length !== 1) throw fail(groups.length ? 'AMBIGUOUS_PROJECT' : 'PROJECT_GROUP_NOT_FOUND');
+    const group = groups[0];
+    const roots = group.roots.map(root => normalizePath(root?.path)).filter(Boolean);
+    const matchedRoot = group.roots.find(root => normalizePath(root?.path) === projectPath);
+    const projectDirectory = matchedRoot?.path;
+    if (!projectDirectory) throw fail('INVALID_PROJECT_GROUP');
+    const primary = normalizePath(group.primaryPath);
+    const projectRoot = primary && roots.includes(primary) ? group.primaryPath : projectDirectory;
+    if (group.legacy !== true && (typeof group.id !== 'string' || !group.id)) throw fail('INVALID_PROJECT_GROUP');
+    return { sessionId: session.id, projectPath, projectDirectory, projectRoot, projectGroupId: group.legacy === true ? projectDirectory : group.id,
+      projectGroupName: (typeof group.name === 'string' ? group.name.trim() : '') || projectDirectory.split('/').filter(Boolean).at(-1) || '项目', projectGroupLegacy: group.legacy === true, source: 'desktop' };
   };
   const resolve = async () => {
     const session = await owner();
     if (normalizePath(session.projectPath) !== normalizePath(job.projectPath)) throw fail('SESSION_MOVED');
     const list = await call('projectGroupList');
     if (!Array.isArray(list?.groups)) throw fail('INVALID_PROJECT_GROUPS');
-    const groups = list.groups.filter(g => Array.isArray(g.roots) && g.roots.some(r => normalizePath(r.path) === normalizePath(session.projectPath)));
-    if (groups.length !== 1) throw fail('AMBIGUOUS_PROJECT');
+    const groups = list.groups.filter(g => !g?.remote && !String(g?.primaryPath ?? '').startsWith('remote-project:') && Array.isArray(g.roots) && g.roots.some(r => normalizePath(r.path) === normalizePath(session.projectPath)));
+    if (groups.length !== 1) throw fail(groups.length ? 'AMBIGUOUS_PROJECT' : 'PROJECT_GROUP_NOT_FOUND');
     const group = groups[0];
     if (group.legacy !== true && (typeof group.id !== 'string' || !group.id)) throw fail('INVALID_PROJECT_GROUP');
-    return { projectPath: normalizePath(session.projectPath), kind: group.legacy === true ? 'legacy' : 'group',
+    return { projectPath: normalizePath(session.projectPath), projectDirectory: session.projectDirectory, projectRoot: session.projectRoot, projectGroupId: session.projectGroupId,
+      projectGroupName: session.projectGroupName, kind: group.legacy === true ? 'legacy' : 'group',
       identity: group.legacy === true ? normalizePath(session.projectPath) : group.id,
-      name: (typeof group.name === 'string' ? group.name.trim() : '') || session.projectPath.split('/').filter(Boolean).at(-1) || '项目' };
+      name: session.projectGroupName || (typeof group.name === 'string' ? group.name.trim() : '') || session.projectPath.split('/').filter(Boolean).at(-1) || '项目' };
   };
   const same = (a, b) => a && b && a.projectPath === b.projectPath && a.kind === b.kind && a.identity === b.identity;
   try {
@@ -132,15 +151,14 @@ async function runNativeJobTimed(bridge, job, options, stats, isExpired = () => 
     if (initial.stamp !== job.stamp) throw fail('STALE_BASIS');
     let expected, accepted = [], skipped = [], updated = [], deleted = [];
     if (job.operation === 'append') {
-      if (!Array.isArray(job.items) || job.items.length > 3 || job.items.some(e => !e ||
-        !/^knowstack-[0-9a-f]{32}$/.test(e.id) || typeof e.title !== 'string' || !e.title.trim() || e.title.length > 24 ||
-        typeof e.content !== 'string' || !e.content.trim() || e.content.length > 300)) throw fail('INVALID_ITEMS');
+      if (!Array.isArray(job.items) || job.items.length > 3 || job.items.some(e => !e || !/^knowstack-[0-9a-f]{32}$/.test(e.id))) throw fail('INVALID_ITEMS');
+      job.items.forEach(item => cleanEntry(item));
       ({ accepted, skipped } = filterNovel(initial.entries, job.items));
       if (!accepted.length) return { status: 'skipped', saved: [], skipped };
       expected = [...initial.entries, ...accepted];
     } else if (job.operation === 'replace') {
       // Explicit user editor submission, never exposed as an Agent tool.
-      expected = snapshot({ memory: { entries: job.items, content: '' } }).entries;
+      expected = cleanEntries(job.items, initial.entries);
     } else {
       if (!Array.isArray(job.items) || !job.items.length || job.items.length > 3 || new Set(job.items.map(e => e.memoryId)).size !== job.items.length) throw fail('INVALID_ITEMS');
       const targets = new Map(job.items.map(e => [e.memoryId, e]));
@@ -148,17 +166,16 @@ async function runNativeJobTimed(bridge, job, options, stats, isExpired = () => 
       expected = initial.entries.flatMap(entry => {
         const change = targets.get(entry.id); if (!change) return [entry];
         if (job.operation === 'delete') { deleted.push(entry); return []; }
-        if (typeof change.title !== 'string' || !change.title.trim() || change.title.length > 24 || /[\r\n]/.test(change.title) ||
-            typeof change.content !== 'string' || !change.content.trim() || change.content.length > 300) throw fail('INVALID_ITEMS');
-        const next = { id: entry.id, title: change.title.trim(), content: change.content.trim() };
+        const next = { id: entry.id, ...cleanEntry(change, entry) };
         updated.push(next); return [next];
       });
     }
+    checkCapacity(expected.length);
     // Re-resolve the exact session, not the current UI project, immediately before saving.
     if (!same(await resolve(), binding)) throw fail('PROJECT_MEMBERSHIP_CHANGED');
     const current = await get();
     if (current.stamp !== initial.stamp) throw fail('CONCURRENT_CHANGE');
-    if (job.operation === 'delete' && options.authorize && !(await options.authorize(job))) throw fail('AUTO_DELETE_DISABLED');
+    if (options.authorize && !(await options.authorize(job))) throw fail(job.operation === 'delete' ? 'AUTO_DELETE_DISABLED' : 'BACKEND_CHANGED');
     alive();
     attempted = true;
     await call(binding.kind === 'group' ? 'projectGroupMemorySave' : 'projectMemorySave', { ...input, entries: expected });

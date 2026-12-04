@@ -4,31 +4,58 @@ import { createViewClient } from './view-client.mjs';
 import { THEME_CSS } from './theme.mjs';
 import { mergeSnapshots, mergeWaits } from './ipc-stats.mjs';
 
-// Timing diagnostics for the native-memory bridge. Collapsed by default and fetched lazily so an
-// unused panel adds no bridge call and no layout shift; a host without the channel simply hides it.
-const STATS_CSS = `.ks-stats{margin:12px 0 0;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-elevated)}
-.ks-stats>summary{cursor:pointer;padding:9px 12px;font-weight:600;color:var(--text-primary);list-style:none}
-.ks-stats>summary::-webkit-details-marker{display:none}
-.ks-stats>summary::before{content:'▸';display:inline-block;margin-right:6px;color:var(--text-secondary)}
-.ks-stats[open]>summary::before{content:'▾'}
-.ks-stats-body{padding:0 12px 12px;overflow-x:auto}
-.ks-stats-note{margin:0 0 8px;color:var(--text-secondary);white-space:pre-wrap}
-.ks-stats-actions{display:flex;gap:8px;margin:0 0 10px;flex-wrap:wrap}
-.ks-stats-actions button{font:inherit;padding:4px 10px;cursor:pointer;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-secondary);color:var(--text-primary)}
-.ks-stats table{width:100%;border-collapse:collapse;font-size:12px;margin-bottom:10px}
-.ks-stats caption{text-align:left;font-weight:600;padding:4px 0;color:var(--text-primary)}
-.ks-stats th,.ks-stats td{padding:3px 6px;text-align:right;border-bottom:1px solid var(--border-color);white-space:nowrap}
-.ks-stats th:first-child,.ks-stats td:first-child{text-align:left;white-space:normal;word-break:break-all}
-.ks-stats thead th{color:var(--text-secondary);font-weight:500}
-.ks-stats-json{width:100%;min-height:88px;font:11px/1.4 ui-monospace,monospace;color:var(--text-primary);background:var(--bg-secondary);border:1px solid var(--border-color);border-radius:6px;padding:6px;box-sizing:border-box}`;
+const VIEW_CSS = `
+.ks-dock{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;min-height:0;min-width:0;overflow:hidden}
+.ks-dock-tabs{display:flex;gap:16px;padding:0 16px;border-bottom:1px solid var(--border-color);background:var(--bg-primary)}
+.ks-dock-tab{position:relative;min-height:42px;padding:0 10px;border:0;background:transparent;color:var(--text-secondary);font:inherit;font-weight:600;cursor:pointer}
+.ks-dock-tab:hover{color:var(--text-primary)}.ks-dock-tab[aria-selected=true]{color:var(--text-primary)}
+.ks-dock-tab[aria-selected=true]::after{content:'';position:absolute;inset:auto 6px 0;height:2px;border-radius:2px 2px 0 0;background:var(--accent-color)}
+.ks-dock :is(button,[tabindex]):focus-visible{outline:2px solid var(--accent-color);outline-offset:-2px}
+.ks-dock-page{min-height:0;min-width:0;overflow:hidden}.ks-dock-page[hidden],.ks-stats [hidden]{display:none}
+.ks-memory-page .km-docked .knowstack-editor header{padding:14px 16px 5px}.ks-memory-page .km-docked .knowstack-editor h2{margin:0;font-size:16px}
+.ks-memory-page .km-project{margin-bottom:10px}.ks-memory-page .km-mode-panel{padding:9px 10px;margin-bottom:12px;gap:7px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-elevated)}
+.ks-memory-page .km-docked .km-item{padding:10px;border-radius:10px}.ks-memory-page .km-docked .km-item input{padding:6px 8px}.ks-memory-page .km-docked .km-item textarea{min-height:90px}
+.ks-memory-page .km-docked footer{background:var(--bg-primary)}
+.ks-stats{height:100%;min-height:0;display:flex;flex-direction:column;color:var(--text-primary);font-size:13px;line-height:1.5}
+.ks-stats-head{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;padding:12px 16px;border-bottom:1px solid var(--border-color)}
+.ks-stats-head h2{margin:0;font-size:16px;line-height:1.4}.ks-stats-actions{display:flex;gap:6px;flex-wrap:wrap}
+.ks-stats-actions button{min-height:28px;padding:4px 8px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-elevated);color:inherit;font:inherit;cursor:pointer}
+.ks-stats-actions button:hover:not(:disabled){background:var(--bg-tertiary)}.ks-stats-actions button:disabled{opacity:.5;cursor:default}
+.ks-stats-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 16px 16px}
+.ks-stats-note{margin:0 0 10px;color:var(--text-secondary);overflow-wrap:anywhere}.ks-stats-note:empty{display:none}
+.ks-stats-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr));gap:8px;margin:0 0 12px}
+.ks-stats-metric{padding:8px 10px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-elevated);overflow-wrap:anywhere}
+.ks-stats-metric dt{font-size:11px;color:var(--text-secondary)}.ks-stats-metric dd{margin:3px 0 0;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
+.ks-stats-block{margin:0 0 10px;min-width:0;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-elevated)}
+.ks-stats-block h3,.ks-stats-block summary{margin:0;padding:8px 10px;font-size:13px;font-weight:600;overflow-wrap:anywhere}.ks-stats-block summary{cursor:pointer}
+.ks-stats-table{overflow:auto;overscroll-behavior-inline:contain;border-top:1px solid var(--border-color)}
+.ks-stats table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}.ks-stats table[data-wide]{min-width:420px}
+.ks-stats th,.ks-stats td{padding:5px 8px;border-bottom:1px solid var(--border-color);text-align:right;overflow-wrap:anywhere}
+.ks-stats th:first-child,.ks-stats td:first-child{text-align:left}.ks-stats thead th{color:var(--text-secondary);background:var(--bg-secondary);font-weight:500}
+.ks-stats tr:last-child td{border-bottom:0}.ks-stats-json{display:block;width:calc(100% - 20px);min-height:110px;margin:0 10px 10px;padding:8px;border:1px solid var(--border-color);border-radius:6px;background:var(--bg-secondary);color:inherit;font:11px/1.5 ui-monospace,monospace}
+`;
+function element(doc, tag, className, text) {
+  const node = doc.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined) node.textContent = text;
+  return node;
+}
 const num = value => (typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—');
 const int = value => (typeof value === 'number' && Number.isFinite(value) ? String(value) : '—');
 const span = (since, until) => (typeof since === 'number' && typeof until === 'number' ? `${num(until - since)} ms` : '—');
-const table = (doc, caption, columns, rows) => {
-  const el = doc.createElement('table');
-  const cap = doc.createElement('caption'); cap.textContent = caption; el.append(cap);
+const table = (doc, title, columns, rows) => {
+  const section = element(doc, 'section', 'ks-stats-block');
+  const viewport = element(doc, 'div', 'ks-stats-table');
+  const el = doc.createElement('table'); el.setAttribute('aria-label', title);
+  if (columns.length > 3) {
+    el.dataset.wide = '';
+    viewport.tabIndex = 0; viewport.setAttribute('role', 'region'); viewport.setAttribute('aria-label', title);
+  }
+  section.append(element(doc, 'h3', '', title), viewport); viewport.append(el);
   const head = doc.createElement('thead'); const tr = doc.createElement('tr');
-  for (const label of columns) { const th = doc.createElement('th'); th.textContent = label; tr.append(th); }
+  for (const label of columns) {
+    const cell = element(doc, 'th', '', label); cell.scope = 'col'; tr.append(cell);
+  }
   head.append(tr); el.append(head);
   const body = doc.createElement('tbody');
   for (const row of rows) {
@@ -37,26 +64,34 @@ const table = (doc, caption, columns, rows) => {
     body.append(line);
   }
   el.append(body);
-  return el;
+  return section;
 };
-function mountStats(bridge, doc) {
-  const details = doc.createElement('details');
-  details.className = 'ks-stats';
-  const summary = doc.createElement('summary');
-  summary.textContent = '调用耗时统计';
-  const body = doc.createElement('div'); body.className = 'ks-stats-body';
-  details.append(summary, body);
-  let loaded = false; let busy = false;
-  // 空态与错误态同样给出刷新入口，否则首次失败后即使折叠重开也无法重试。
-  const note = (text, retryable = false) => {
-    body.replaceChildren();
-    const p = doc.createElement('p'); p.className = 'ks-stats-note'; p.textContent = text;
-    body.append(p);
-    if (!retryable) return;
-    const actions = doc.createElement('div'); actions.className = 'ks-stats-actions';
-    const refresh = doc.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新';
-    refresh.onclick = () => { if (!busy) void load(); };
-    actions.append(refresh); body.append(actions);
+
+function mountStats(bridge, doc, page) {
+  const stats = element(doc, 'div', 'ks-stats');
+  const head = element(doc, 'div', 'ks-stats-head');
+  const actions = element(doc, 'div', 'ks-stats-actions');
+  const refresh = element(doc, 'button', '', '刷新'); refresh.type = 'button';
+  const copy = element(doc, 'button', '', '复制 JSON'); copy.type = 'button'; copy.disabled = true;
+  actions.append(refresh, copy); head.append(element(doc, 'h2', '', '调用耗时'), actions);
+  const body = element(doc, 'div', 'ks-stats-body');
+  const message = element(doc, 'p', 'ks-stats-note'); message.setAttribute('role', 'status');
+  const content = element(doc, 'div'); body.append(message, content);
+  stats.append(head, body); page.append(stats);
+  let started = false, busy = false, disposed = false, copyTimer, exportPanel, json;
+  refresh.onclick = () => { void load(); };
+  copy.onclick = async () => {
+    const field = json;
+    if (!field || copy.disabled) return;
+    clearTimeout(copyTimer);
+    try {
+      await bridge.invoke('clipboard.writeText', { text: field.value });
+      if (!disposed && field === json) copy.textContent = '已复制';
+    } catch {
+      if (disposed || field !== json || page.hidden) return;
+      exportPanel.open = true; field.select(); copy.textContent = '请手动复制';
+    }
+    if (!disposed && field === json) copyTimer = setTimeout(() => { copy.textContent = '复制 JSON'; }, 2000);
   };
   const render = data => {
     const merged = mergeSnapshots(data?.timings);
@@ -67,64 +102,66 @@ function mountStats(bridge, doc) {
     const logText = !log ? '未启用'
       : log.enabled ? `${log.path}（保留 ${int(log.lines)} 行）`
       : `${log.path}（写入不可用：${log.reason ?? 'unknown'}，仅保留内存）`;
-    body.replaceChildren();
-    if (!merged.count && !waits.count) { note('本次插件加载内还没有记录到原生记忆调用。等 Agent 调用记忆工具或手动保存后再展开查看。', true); return; }
-    const actions = doc.createElement('div'); actions.className = 'ks-stats-actions';
-    const refresh = doc.createElement('button'); refresh.type = 'button'; refresh.textContent = '刷新';
-    const copy = doc.createElement('button'); copy.type = 'button'; copy.textContent = '复制 JSON';
-    const json = doc.createElement('textarea'); json.className = 'ks-stats-json'; json.readOnly = true; json.setAttribute('aria-label', '调用耗时统计 JSON');
-    const build = () => JSON.stringify({ ipc: merged, queueWaits: waits, timeoutStages: Object.fromEntries(timeoutStages), poll, readState, log, jobs: data?.jobs ?? null, blocked: data?.blocked ?? null }, null, 2);
-    refresh.onclick = () => { if (!busy) void load(); };
-    copy.onclick = async () => {
-      try { await bridge.invoke('clipboard.writeText', { text: json.value }); copy.textContent = '已复制'; }
-      catch { json.select(); copy.textContent = '请手动复制'; }
-      setTimeout(() => { copy.textContent = '复制 JSON'; }, 2000);
-    };
-    actions.append(refresh, copy);
+    content.replaceChildren();
+    json = null; exportPanel = null; copy.textContent = '复制 JSON'; clearTimeout(copyTimer);
+    message.textContent = '';
+    if (!merged.count && !waits.count) { message.textContent = '暂无调用记录。产生记忆调用后可点击刷新。'; return; }
+    const metrics = element(doc, 'dl', 'ks-stats-metrics');
+    for (const [label, value] of [['宿主桥调用', int(merged.count)], ['桥调用平均耗时', `${num(merged.avgMs)} ms`], ['作业等待失败', int(waits.failures)]]) {
+      const metric = element(doc, 'div', 'ks-stats-metric');
+      metric.append(element(doc, 'dt', '', label), element(doc, 'dd', '', value)); metrics.append(metric);
+    }
+    content.append(metrics);
+    json = element(doc, 'textarea', 'ks-stats-json'); json.readOnly = true; json.setAttribute('aria-label', '调用耗时统计 JSON');
     const timeoutStages = new Map();
     for (const wait of data?.waits ?? []) if (wait.errorCode === 'BRIDGE_TIMEOUT' && ['queue_timeout', 'claimed_timeout'].includes(wait.phase)) {
       timeoutStages.set(wait.phase, (timeoutStages.get(wait.phase) ?? 0) + 1);
     }
     const timeoutRows = [...timeoutStages].map(([phase, count]) => ['timeoutStage', phase, int(count)]);
-    json.value = build();
-    body.append(actions,
-      table(doc, '宿主桥调用（按通道）', ['通道', '次数', '总耗时 ms', '平均 ms', '最大 ms', '失败'],
-        merged.byKey.map(a => [a.key, int(a.count), num(a.totalMs), num(a.avgMs), num(a.maxMs), int(a.failures)])),
-      table(doc, '作业等待（排队 = 入队到被领取；执行 = 领取到结果返回）', ['操作', '次数', '排队平均 ms', '执行平均 ms', '总平均 ms', '排队最大 ms', '失败'],
-        waits.byOperation.map(a => [a.operation, int(a.count), num(a.avgQueueMs), num(a.avgRunMs), num(a.avgMs), num(a.maxQueueMs), int(a.failures)])),
-      waits.byStatus.length || waits.byErrorCode.length || timeoutRows.length
-        ? table(doc, '失败明细（状态、安全错误码及超时阶段；不含正文）', ['类别', '值', '次数'],
-            [...waits.byStatus.map(s => ['status', s.status, int(s.count)]), ...waits.byErrorCode.map(e => ['errorCode', e.errorCode, int(e.count)]), ...timeoutRows])
-        : doc.createElement('p'),
-      doc.createElement('hr'),
-      table(doc, '汇总', ['指标', '值'], [
-        ['桥调用次数 / 失败', `${int(merged.count)} / ${int(merged.failures)}`],
-        ['桥调用总耗时 / 平均', `${num(merged.totalMs)} / ${num(merged.avgMs)} ms`],
-        ['作业等待次数 / 失败', `${int(waits.count)} / ${int(waits.failures)}`],
-        ['排队平均 / 最大', `${num(waits.avgQueueMs)} / ${num(waits.maxQueueMs)} ms`],
-        ['执行平均 / 最大', `${num(waits.avgRunMs)} / ${num(waits.maxRunMs)} ms`],
-        ['轮询（调用 / 空转 / 领取）', poll ? `${int(poll.calls)} / ${int(poll.idle)} / ${int(poll.claimed)}` : '—'],
-        ['最近一次 Renderer 领取', poll?.lastClaimAt ? new Date(poll.lastClaimAt).toLocaleString() : '—'],
-        ['最近读作业快照（未决 / 最近启动）', readState?.pendingReadJobs == null ? '—' : `${readState.pendingReadJobs} / ${readState.lastReadStartedAt ? new Date(readState.lastReadStartedAt).toLocaleString() : '—'}`],
-        ['统计时间跨度', span(merged.since, merged.until)],
-        ['当前排队作业 / 已阻断目标', `${int(data?.jobs)} / ${int(data?.blocked)}`],
-        ['计时日志', logText],
-      ]),
-      json);
+    json.value = JSON.stringify({ ipc: merged, queueWaits: waits, timeoutStages: Object.fromEntries(timeoutStages), poll, readState, log,
+      jobs: data?.jobs ?? null, blocked: data?.blocked ?? null }, null, 2);
+    if (merged.byKey.length) content.append(table(doc, '宿主桥调用', ['通道', '次数', '总耗时 ms', '平均 ms', '最大 ms', '失败'],
+      merged.byKey.map(a => [a.key, int(a.count), num(a.totalMs), num(a.avgMs), num(a.maxMs), int(a.failures)])));
+    if (waits.byOperation.length) content.append(table(doc, '作业等待', ['操作', '次数', '排队平均 ms', '执行平均 ms', '总平均 ms', '排队最大 ms', '失败'],
+      waits.byOperation.map(a => [a.operation, int(a.count), num(a.avgQueueMs), num(a.avgRunMs), num(a.avgMs), num(a.maxQueueMs), int(a.failures)])));
+    if (waits.byStatus.length || waits.byErrorCode.length || timeoutRows.length) content.append(table(doc, '状态与失败明细', ['类别', '值', '次数'],
+      [...waits.byStatus.map(s => ['status', s.status, int(s.count)]), ...waits.byErrorCode.map(e => ['errorCode', e.errorCode, int(e.count)]), ...timeoutRows]));
+    content.append(table(doc, '诊断汇总', ['指标', '值'], [
+      ['桥调用次数 / 失败', `${int(merged.count)} / ${int(merged.failures)}`],
+      ['桥调用总耗时 / 平均', `${num(merged.totalMs)} / ${num(merged.avgMs)} ms`],
+      ['作业等待次数 / 失败', `${int(waits.count)} / ${int(waits.failures)}`],
+      ['排队平均 / 最大', `${num(waits.avgQueueMs)} / ${num(waits.maxQueueMs)} ms`],
+      ['执行平均 / 最大', `${num(waits.avgRunMs)} / ${num(waits.maxRunMs)} ms`],
+      ['轮询（调用 / 空转 / 领取）', `${int(poll?.calls)} / ${int(poll?.idle)} / ${int(poll?.claimed)}`],
+      ['最近一次 Renderer 领取', poll?.lastClaimAt ? new Date(poll.lastClaimAt).toLocaleString() : '—'],
+      ['当前排队作业 / 已阻断目标', `${int(data?.jobs)} / ${int(data?.blocked)}`],
+      ['最近读作业快照（未决 / 最近启动）', readState?.pendingReadJobs == null ? '—' : `${int(readState.pendingReadJobs)} / ${span(readState.lastReadStartedAt, readState.observedAt)}`],
+      ['统计时间跨度', span(merged.since, merged.until)],
+      ['计时日志', logText],
+    ]));
+    exportPanel = element(doc, 'details', 'ks-stats-block');
+    exportPanel.append(element(doc, 'summary', '', '查看 JSON'), json); content.append(exportPanel);
   };
 
   async function load() {
-    if (busy) return; busy = true;
-    note('正在读取调用统计…');
-    try { render(await bridge.invoke('memory.stats')); }
-    catch { note('当前宿主不支持调用统计通道，或插件未加载完成。这不影响记忆读写。', true); }
-    finally { busy = false; }
+    if (busy || disposed) return;
+    busy = true; refresh.disabled = copy.disabled = true; message.textContent = '正在读取调用统计…';
+    try {
+      const data = await bridge.invoke('memory.stats');
+      if (!disposed) render(data);
+    } catch {
+      if (!disposed) message.textContent = json ? '刷新失败，仍显示上次读取的数据。' : '无法读取调用统计，请刷新重试。';
+    } finally {
+      if (!disposed) { busy = false; refresh.disabled = false; copy.disabled = !json; }
+    }
   }
-  details.addEventListener('toggle', () => { if (details.open && !loaded) { loaded = true; void load(); } });
-  return details;
+  return {
+    show() { if (!started) { started = true; void load(); } },
+    stop() { disposed = true; clearTimeout(copyTimer); },
+  };
 }
 export async function bootMemoryView(bridge = globalThis.pluginBridge, doc = document) {
-  const style=doc.createElement('style');style.textContent=MEMORY_CSS+THEME_CSS+STATS_CSS;
+  const style=doc.createElement('style');style.textContent=MEMORY_CSS+THEME_CSS+VIEW_CSS;
   const themeStyle=doc.createElement('style');themeStyle.id='knowstack-host-theme';doc.head.append(style,themeStyle);
   let stopped=false,appearanceChanged=false,unsubscribe;
   const apply=appearance=>{
@@ -140,12 +177,46 @@ export async function bootMemoryView(bridge = globalThis.pluginBridge, doc = doc
   void Promise.resolve().then(()=>bridge.invoke('app.getAppearance')).then(value=>{if(!appearanceChanged)apply(value);}).catch(()=>{});
   const client=createViewClient(bridge);
   const editor=createMemoryEditor(client.access,{context:client.context});
-  const unmount=mountMemoryEditor(doc.getElementById('memory-root'),editor,()=>{},doc,{inline:true,modes:client.modes});
-  const stats=mountStats(bridge,doc);
-  // The editor owns the scroll region; diagnostics live below it so a long log never hides entries.
-  (doc.getElementById('memory-root')??doc.body).append(stats);
+  const dock = element(doc, 'div', 'ks-dock');
+  const tabList = element(doc, 'div', 'ks-dock-tabs');
+  tabList.setAttribute('role', 'tablist'); tabList.setAttribute('aria-label', '项目记忆面板');
+  const pages = [['memory', '记忆'], ['stats', '耗时']].map(([key, label]) => {
+    const tab = element(doc, 'button', 'ks-dock-tab', label); tab.type = 'button';
+    tab.id = `ks-dock-tab-${key}`; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', `ks-dock-page-${key}`);
+    const page = element(doc, 'section', `ks-dock-page ks-${key}-page`);
+    page.id = `ks-dock-page-${key}`; page.setAttribute('role', 'tabpanel'); page.setAttribute('aria-labelledby', tab.id);
+    tabList.append(tab); return { tab, page };
+  });
+  const memoryPage = pages[0].page;
+  const statsPage = pages[1].page; statsPage.tabIndex = 0;
+  dock.append(tabList, memoryPage, statsPage);
+  (doc.getElementById('memory-root') ?? doc.body).append(dock);
+  const unmount = mountMemoryEditor(memoryPage, editor, () => {}, doc, {
+    inline: true, modes: client.modes, onConfirmationChange: open => { tabList.inert = open; },
+  });
+  const stats = mountStats(bridge,doc,statsPage);
+  const select = index => {
+    if (memoryPage.querySelector('.knowstack-confirm-backdrop')) return false;
+    pages.forEach(({ tab, page }, position) => {
+      const selected = index === position;
+      page.hidden = !selected;
+      tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1;
+    });
+    if (index === 1) stats.show();
+    return true;
+  };
+  pages.forEach(({ tab }, index) => {
+    tab.addEventListener('click', () => select(index));
+    tab.addEventListener('keydown', event => {
+      const target = { ArrowLeft: 1-index, ArrowRight: 1-index, Home: 0, End: 1 }[event.key];
+      if (!Number.isInteger(target)) return;
+      event.preventDefault();
+      if (select(target)) pages[target].tab.focus();
+    });
+  });
+  select(0);
   void editor.load();
-  return {client,editor,stats,stop(){stopped=true;unmount();editor.stop();client.stop();stats.remove();unsubscribe?.();style.remove();themeStyle.remove();}};
+  return {client,editor,stop(){stopped=true;stats.stop();unmount();editor.stop();client.stop();dock.remove();unsubscribe?.();style.remove();themeStyle.remove();}};
 }
 if(globalThis.document?.getElementById('memory-root') && globalThis.pluginBridge){
   void bootMemoryView().then(view=>{globalThis.addEventListener('pagehide',()=>view.stop(),{once:true});}).catch(error=>{

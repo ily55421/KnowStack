@@ -9,17 +9,40 @@ export const MEMORY_CSS = `
 .knowstack-editor header{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:22px 24px 14px}.knowstack-editor h2{font-size:20px;margin:0 0 8px;font-weight:650}.knowstack-editor p{margin:0;line-height:1.6;color:var(--text-secondary,#527089);font-size:13px}.knowstack-editor button,.knowstack-editor input,.knowstack-editor textarea,.knowstack-editor select{font:inherit;color:inherit;box-sizing:border-box}.knowstack-editor button{cursor:pointer}.knowstack-editor button:disabled{cursor:default;opacity:.5}.knowstack-editor :is(button,input,textarea,select):focus-visible{outline:2px solid #1689bf;outline-offset:3px}.knowstack-editor .km-close{background:transparent;border:0;padding:0 5px;font-size:24px;line-height:1.2}
 .knowstack-editor .km-body{padding:0 24px;overflow-y:auto;overscroll-behavior:contain;min-height:0}.knowstack-editor .km-project{display:flex;flex-direction:column;gap:5px;margin-bottom:16px}.knowstack-editor select{width:100%;padding:8px 10px;background:var(--bg-secondary,#eaf3fb);border:1px solid var(--border-color,#d7e6ef);border-radius:8px}.knowstack-editor .km-path{font-size:12px;color:var(--text-secondary,#527089);overflow-wrap:anywhere}.knowstack-editor .km-toolbar{display:flex;align-items:center;justify-content:space-between;gap:12px;margin:14px 0}.knowstack-editor .km-tools{display:flex;gap:16px}.knowstack-editor .km-link{border:0;background:transparent;padding:4px 0;color:var(--text-secondary,#376586)}.knowstack-editor .km-list{display:flex;flex-direction:column;gap:12px;margin:0 0 18px;padding:0;list-style:none}.knowstack-editor .km-item{padding:10px 12px;background:var(--bg-secondary,#edf5fb);border:1px solid var(--border-color,#d7e6ef);border-radius:13px}.knowstack-editor .km-item-head{display:flex;align-items:center;gap:10px;margin-bottom:8px}.knowstack-editor .km-number{flex:none;color:var(--text-secondary,#376586);font-size:12px;min-width:23px;text-align:center}.knowstack-editor :is(input,textarea){width:100%;min-width:0;border:1px solid transparent;border-radius:10px;padding:10px 12px;background:var(--bg-tertiary,#dceef8);line-height:1.5}.knowstack-editor textarea{display:block;resize:vertical;min-height:100px;max-height:320px}.knowstack-editor .km-delete{flex:none;border:0;background:transparent;color:var(--text-secondary,#527089);padding:6px;font-size:18px}.knowstack-editor .km-empty{padding:22px 0}.knowstack-editor .km-error{color:var(--text-primary,#9e382d);background:var(--bg-secondary,#fff1ec);padding:10px 12px;border-left:3px solid #b75748;margin-bottom:16px;white-space:pre-wrap}.knowstack-editor footer{padding:16px 24px 22px;display:flex;flex-direction:column;gap:12px}.knowstack-editor .km-footer-row{display:flex;justify-content:space-between;align-items:center;gap:12px}.knowstack-editor .km-status{font-size:12px;color:var(--text-secondary,#527089)}.knowstack-editor .km-buttons{display:flex;gap:10px;flex:none}.knowstack-editor .km-cancel{border:0;background:transparent;padding:8px 10px}.knowstack-editor .km-save{border:0;background:#117bb4;color:white;border-radius:10px;padding:8px 16px}
 .knowstack-confirm-backdrop{position:fixed;inset:0;display:grid;place-items:center;padding:20px;box-sizing:border-box;background:rgba(20,46,65,.3)}.knowstack-memory-confirm{width:min(410px,100%);max-height:calc(100dvh - 40px);overflow:auto;box-sizing:border-box;padding:22px;border:1px solid var(--border-color,#d7e6ef);border-radius:16px;background:var(--bg-elevated,#f7fbff);color:var(--text-primary,#193a51);box-shadow:0 18px 60px #102c4c33;font:inherit}.knowstack-memory-confirm h3{margin:0 0 12px;font-size:17px}.knowstack-memory-confirm p{margin:0 0 20px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.6}.knowstack-memory-confirm .km-confirm-actions{display:flex;justify-content:flex-end;gap:10px}.knowstack-memory-confirm button{font:inherit;cursor:pointer;padding:8px 14px;border:1px solid var(--border-color,#d7e6ef);border-radius:9px;color:inherit;background:var(--bg-secondary,#eaf3fb)}.knowstack-memory-confirm .km-confirm-accept{border-color:transparent;background:#117bb4;color:white}.knowstack-memory-confirm button:focus-visible{outline:2px solid #1689bf;outline-offset:3px}
-.knowstack-editor .km-highlight{border-color:#b78320;box-shadow:inset 3px 0 #b78320}.knowstack-editor .km-highlight::before{content:'疑似过时 · 请核对后自行决定是否删除';display:block;color:var(--text-primary,#735012);font-size:12px;margin-bottom:8px}.knowstack-editor .km-body{overflow-wrap:anywhere}
+.knowstack-editor .km-highlight{border-color:#b78320;box-shadow:inset 3px 0 #b78320}.knowstack-editor .km-highlight::before{content:'疑似过时 · 请核对后处理';display:block;color:var(--text-primary,#735012);font-size:12px;margin-bottom:8px}.knowstack-editor .km-body{overflow-wrap:anywhere}
 @media(max-width:480px){.knowstack-editor-backdrop{padding:10px}.knowstack-editor{max-height:calc(100dvh - 20px);border-radius:15px}.knowstack-editor header{padding:18px 16px 12px}.knowstack-editor .km-body{padding:0 16px}.knowstack-editor footer{padding:14px 16px 18px}.knowstack-editor .km-footer-row{align-items:flex-start;flex-direction:column}.knowstack-editor .km-buttons{align-self:flex-end}.knowstack-editor .km-item{padding:8px}.knowstack-editor .km-item-head{gap:5px}}
 .knowstack-editor-backdrop.km-docked{position:relative;inset:auto;display:flex;align-items:flex-start;padding:0;background:none;height:100%;min-height:0;pointer-events:auto}.km-docked .knowstack-editor{width:100%;height:auto;max-height:100%;border:0;border-radius:0;box-shadow:none;background:var(--bg-primary,var(--bg-elevated,#f7fbff));font-size:13px}.km-docked .knowstack-editor header{padding:16px 16px 12px;flex:none}.km-docked .knowstack-editor h2{font-size:16px;margin-bottom:4px}.km-docked .km-body{padding:0 16px;flex:initial}.km-docked .km-close,.km-docked .km-cancel{display:none}.km-docked .knowstack-editor footer{padding:12px 16px;gap:8px;flex:none;border-top:1px solid var(--border-color,#d7e6ef)}.km-docked .km-footer-row{flex-direction:row;align-items:center;flex-wrap:wrap;gap:8px}.km-docked .km-buttons{margin-left:auto;align-self:center}.km-docked .km-item{border-radius:8px;padding:8px}.km-docked .km-item-head{gap:6px}.km-docked .km-number{display:none}.km-docked .km-item input{padding:6px 8px;font-weight:600;border-radius:6px}.km-docked .km-item textarea{font-size:13px;min-height:112px;border-radius:6px;padding:8px}.km-docked .km-toolbar{flex-wrap:wrap;gap:6px}.km-docked .km-tools{gap:12px}.knowstack-editor .km-delete{width:28px;height:28px;padding:6px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center}.knowstack-editor .km-delete:hover{background:var(--bg-tertiary,#e0eaf2);color:var(--danger-color,#c44545)}.knowstack-editor .km-delete svg{width:16px;height:16px}.km-docked .knowstack-confirm-backdrop{position:absolute;z-index:2;padding:12px}.km-docked .knowstack-memory-confirm{max-height:100%;padding:16px}.km-mode-panel{display:grid;gap:9px;padding:12px 0;border-block:1px solid var(--border-color,#d7e6ef);margin-bottom:12px}.km-mode-row{display:flex;align-items:center;justify-content:space-between;gap:12px}.km-mode-switch{flex:none;width:36px;height:21px;padding:3px!important;border:0;border-radius:12px;background:var(--text-muted,#9baebe)}.km-mode-switch[aria-checked=true]{background:var(--accent-color,#117bb4)}.km-mode-switch span{display:block;width:15px;height:15px;background:white;border-radius:50%}.km-mode-switch[aria-checked=true] span{transform:translateX(15px)}.km-mode-hint{font-size:11px!important}.km-docked .km-project select{font-size:12px}.km-docked .km-status{overflow-wrap:anywhere;flex:1 1 160px}.km-docked .km-save{border-radius:6px}
 .km-docked .km-icon-action{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:4px;border-radius:5px}.km-docked .km-icon-action svg{width:16px;height:16px}.km-docked .km-icon-action:hover{background:var(--bg-tertiary,#e0eaf2)}
 .knowstack-editor .km-validation{font-size:11px;margin-top:6px;color:var(--danger-color,#a33b32)}.knowstack-editor .km-counts{font-size:11px;margin-top:5px;color:var(--text-secondary,#527089)}.knowstack-editor [aria-invalid=true]{border-color:var(--danger-color,#a33b32)}
+.knowstack-editor .km-governance{font-size:11px;margin:0 0 8px;color:var(--text-secondary,#527089);overflow-wrap:anywhere}
+.knowstack-editor .km-details{margin:8px 0 0;white-space:pre-wrap}.knowstack-editor .km-details summary{cursor:pointer}.knowstack-editor .km-tools{align-items:center;flex-wrap:wrap}
+.knowstack-editor .km-toolbar{margin:0 0 12px}.knowstack-editor .km-toolbar .km-tools{flex:none;gap:6px}.knowstack-editor .km-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;padding:3px;flex:1 1 200px;border:1px solid var(--ks-line,var(--border-color,#d7e6ef));border-radius:8px;background:var(--ks-secondary,var(--bg-secondary,#edf5fb))}
+.knowstack-editor .km-filter{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;gap:3px 6px;padding:5px 3px;min-width:0;min-height:32px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--ks-muted,var(--text-secondary,#527089));font-size:12px;line-height:1.25}.knowstack-editor .km-filter:hover:not(:disabled){background:var(--ks-input,var(--bg-tertiary,#e0eaf2))}.knowstack-editor .km-filter[aria-selected=true]{background:var(--ks-surface,var(--bg-elevated,#f7fbff));border-color:var(--ks-accent,var(--accent-color,#117bb4));color:var(--ks-ink,var(--text-primary,#193a51));font-weight:600}.knowstack-editor .km-filter-count{min-width:2ch;text-align:center;font-variant-numeric:tabular-nums;font-weight:400}
+.knowstack-editor .km-item-meta{display:flex;align-items:center;justify-content:space-between;gap:4px 8px;flex-wrap:wrap;margin-bottom:6px}.knowstack-editor .km-item-actions{display:flex;align-items:center;gap:4px;margin-inline-start:auto}.knowstack-editor .km-state{display:inline-flex;align-items:center;gap:5px;font-size:11px;color:var(--ks-muted,var(--text-secondary,#527089))}.knowstack-editor .km-state::before{content:'';width:6px;height:6px;flex:none;border-radius:50%;background:currentColor}.knowstack-editor .km-state[data-state=active]::before{background:var(--ks-accent,var(--accent-color,#117bb4))}.knowstack-editor .km-state[data-state=deprecated]::before{background:var(--ks-warning,#b78320)}
+.knowstack-editor .km-govern{min-height:28px;padding:3px 8px;border:1px solid var(--ks-line,var(--border-color,#d7e6ef));border-radius:5px;background:transparent;font-size:12px}.knowstack-editor .km-govern:hover:not(:disabled){background:var(--ks-input,var(--bg-tertiary,#e0eaf2))}
+.knowstack-editor [hidden]{display:none}
 `;
+export const GOVERNANCE_STATUS_LABELS = { confirmed: '已确认', candidate: '候选 · 待审核', rejected: '已拒绝', revoked: '已撤回', applied: '已应用的更新提案', unverified: '待核验', deprecated: '已弃用，仅供查阅' };
+export const EVIDENCE_STATUS_LABELS = { verified: '已核验', missing: '缺失', unverified: '待核验' };
+const MEMORY_FILTERS = [
+  { key: 'active', label: '启用', empty: '还没有记忆。点击“添加记忆”开始。' },
+  { key: 'deprecated', label: '已弃用', empty: '暂无已弃用的记忆。' },
+  { key: 'other', label: '其他状态', empty: '暂无其他状态的记忆。' },
+];
+let editorId = 0;
+export function governanceSummary(governance) {
+  if (!governance || typeof governance !== 'object') return '';
+  const parts = [];
+  if (typeof governance.status === 'string') parts.push(`治理状态：${GOVERNANCE_STATUS_LABELS[governance.status] ?? governance.status}`);
+  if (typeof governance.evidenceStatus === 'string') parts.push(`证据核验：${EVIDENCE_STATUS_LABELS[governance.evidenceStatus] ?? governance.evidenceStatus}`);
+  if (typeof governance.semanticKey === 'string' && governance.semanticKey) parts.push(`语义键：${governance.semanticKey}`);
+  return parts.join(' · ');
+}
 
-export function mountMemoryEditor(container, controller, onClose, doc = document, { inline = false, modes } = {}) {
+export function mountMemoryEditor(container, controller, onClose, doc = document, { inline = false, modes, onConfirmationChange } = {}) {
   const previousFocus = doc.activeElement;
   let disposed = false; let signature = ''; let unsubscribe; let unsubscribeModes; let pendingConfirmation = null; let focusedReminder = false;
-  const rows = new Map(); let rowBusy; let previousEntries;
+  const rows = new Map(); let previousEntries; let filter = 'active'; let shownProject;
   const el = (tag, className, text) => {
     const node = doc.createElement(tag); if (className) node.className = className;
     if (text !== undefined) node.textContent = text; return node;
@@ -37,7 +60,8 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
   const backdrop = el('div', inline ? 'knowstack-editor-backdrop km-docked' : 'knowstack-editor-backdrop'); const dialog = el('section', 'knowstack-editor');
   dialog.setAttribute('role', inline ? 'region' : 'dialog'); if (!inline) dialog.setAttribute('aria-modal', 'true'); dialog.setAttribute('aria-label', '项目记忆'); dialog.tabIndex = -1;
   const header = el('header'); const heading = el('div');
-  heading.append(el('h2', '', '项目记忆'), el('p', '', '保存会在项目聊天之间持续使用的上下文。'));
+  heading.append(el('h2', '', '项目记忆'));
+  if (!inline) heading.append(el('p', '', '保存会在项目聊天之间持续使用的上下文。'));
   const dismiss = button('km-close', '×', close, '关闭项目记忆'); header.append(heading, dismiss);
   const body = el('div', 'km-body'); const following = inline && controller.getState().following;
   const projectRow = el(following ? 'div' : 'label', 'km-project', inline ? '' : controller.getState().pinned ? '提醒所属项目 · 固定定位' : controller.getState().following ? '当前面板项目 · 自动跟随' : '项目');
@@ -49,7 +73,7 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
     mayDiscard(() => { void controller.load(key); });
     select.value = controller.getState().projectKey;
   });
-  const toolbar = el('div', 'km-toolbar'); const count = el('span'); const tools = el('div', 'km-tools');
+  const toolbar = el('div', 'km-toolbar'); const tools = el('div', 'km-tools');
   const refresh = button('km-link km-refresh', '重新读取', () => mayDiscard(() => { void controller.load(controller.getState().projectKey); }));
   const add = button('km-link km-add', '＋ 添加记忆', () => {
     controller.add(); list.lastElementChild?.querySelector('input')?.focus(); list.lastElementChild?.scrollIntoView({ block: 'nearest' });
@@ -62,24 +86,45 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
       for (const d of paths) { const path = doc.createElementNS('http://www.w3.org/2000/svg','path'); path.setAttribute('d',d); svg.append(path); } node.append(svg);
     }
   }
-  tools.append(refresh, add); toolbar.append(count, tools);
+  const filterBar = el('div', 'km-filters');
+  filterBar.setAttribute('role', 'tablist'); filterBar.setAttribute('aria-label', '记忆状态');
+  const results = el('div', 'km-results'); results.id = `knowstack-memory-results-${++editorId}`;
+  results.setAttribute('role', 'tabpanel'); results.tabIndex = 0;
+  const tabs = MEMORY_FILTERS.map(({ key, label }, index) => {
+    const activate = () => { filter = key; render(controller.getState()); };
+    const tab = button(`km-filter km-filter-${key}`, '', activate);
+    const total = el('span', 'km-filter-count', '0');
+    tab.id = `${results.id}-${key}`; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', results.id);
+    tab.append(el('span', '', label), total); filterBar.append(tab);
+    tab.addEventListener('keydown', event => {
+      const last = MEMORY_FILTERS.length - 1;
+      const target = { ArrowLeft: (index + last) % (last + 1), ArrowRight: (index + 1) % (last + 1), Home: 0, End: last }[event.key];
+      if (!Number.isInteger(target) || tabs[target].tab.disabled) return;
+      event.preventDefault(); event.stopPropagation();
+      tabs[target].activate(); tabs[target].tab.focus();
+    });
+    return { tab, total, key, label, activate };
+  });
+  tools.append(refresh, add); toolbar.append(filterBar, tools);
   const list = el('ol', 'km-list'); const empty = el('p', 'km-empty');
+  results.append(list, empty);
   const error = el('p', 'km-error'); error.setAttribute('role', 'alert');
   body.append(projectRow);
   if (modes) {
     const panel = el('div', 'km-mode-panel'); const switches = {};
-    for (const [key, label] of [['autoSave','自动保存新记忆'],['autoDelete','允许模型删除记忆']]) {
+    for (const [key, label] of [['autoSave','自动保存新记忆'],['autoDeprecate','允许模型弃用记忆'],['autoDelete','允许模型撤回记忆']]) {
       const row = el('div','km-mode-row'); const toggle = button('km-mode-switch','',() => { void modes.set(key, toggle.getAttribute('aria-checked') !== 'true'); },label);
       toggle.setAttribute('role','switch'); toggle.append(el('span')); switches[key] = toggle; row.append(el('span','',label),toggle); panel.append(row);
     }
-    const hint = el('p','km-mode-hint','修改始终开启；删除开关只控制模型，不限制手动删除。'); panel.append(hint); body.append(panel);
+    const modeHelp = '弃用保留历史并停止召回。撤回权限独立设置。';
+    const hint = el('p','km-mode-hint',modeHelp); panel.append(hint); body.append(panel);
     unsubscribeModes = modes.subscribe(state => {
       for (const [key,toggle] of Object.entries(switches)) { toggle.setAttribute('aria-checked',String(state[key] === true)); toggle.disabled = state.busy || !state.loaded; }
-      hint.textContent = state.error || (inline ? '' : '修改始终开启；删除开关只控制模型，不限制手动删除。'); hint.hidden = inline && !state.error;
+      hint.textContent = state.error || modeHelp; hint.hidden = inline && !state.error;
     });
   }
-  body.append(toolbar, list, empty, error);
-  const footer = el('footer'); const hint = el('p', '', '会用于此项目的聊天。请保持简洁、客观；删除在保存后生效。');
+  body.append(toolbar, error, results);
+  const footer = el('footer'); const hint = el('p', '', '弃用保留历史，物理删除在确认并保存后生效。');
   const footerRow = el('div', 'km-footer-row'); const status = el('span', 'km-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
   const actions = el('div', 'km-buttons'); const cancel = button('km-cancel', '取消', close);
   const save = button('km-save', '保存记忆', () => { void controller.save(); });
@@ -91,7 +136,7 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
   // parent window without keyboard input after the OS dialog closes.
   function requestConfirmation(message, action, acceptLabel = '确认') {
     if (disposed || pendingConfirmation || controller.getState().busy) return;
-    const returnFocus = doc.activeElement; const projectKey = controller.getState().projectKey;
+    const returnFocus = doc.activeElement; const { projectKey, listVersion } = controller.getState();
     const shade = el('div', 'knowstack-confirm-backdrop'); const box = el('section', 'knowstack-memory-confirm');
     box.setAttribute('role', 'alertdialog'); box.setAttribute('aria-modal', 'true'); box.setAttribute('aria-label', '确认操作');
     const text = el('p', '', message); text.id = `knowstack-confirm-${doc.defaultView.crypto.randomUUID()}`;
@@ -100,15 +145,18 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
     const settle = accepted => {
       if (settled) return;
       settled = true; pendingConfirmation = null; shade.remove(); dialog.inert = false; if (!inline) dialog.setAttribute('aria-modal', 'true');
+      onConfirmationChange?.(false);
       if (disposed) return;
       if (returnFocus?.isConnected && !returnFocus.disabled) returnFocus.focus(); else dialog.focus();
-      if (accepted && !controller.getState().busy && controller.getState().projectKey === projectKey) action();
+      const current = controller.getState();
+      if (accepted && !current.busy && current.projectKey === projectKey && current.listVersion === listVersion) action();
     };
     const reject = button('km-confirm-cancel', '取消', () => settle(false));
     const accept = button('km-confirm-accept', acceptLabel, () => settle(true));
     const buttons = el('div', 'km-confirm-actions'); buttons.append(reject, accept);
     box.append(el('h3', '', '确认操作'), text, buttons); shade.append(box); backdrop.append(shade);
-    pendingConfirmation = { settle }; dialog.inert = true; if (!inline) dialog.setAttribute('aria-modal', 'false'); reject.focus();
+    pendingConfirmation = { settle }; dialog.inert = true; if (!inline) dialog.setAttribute('aria-modal', 'false');
+    onConfirmationChange?.(true); reject.focus();
     shade.addEventListener('click', event => { if (event.target === shade) settle(false); });
     box.addEventListener('keydown', event => {
       if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); settle(false); }
@@ -125,13 +173,62 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
     }
     select.value = state.projectKey; select.disabled = state.following || state.busy || !state.projects.length;
     const project = state.projects.find(p => p.key === state.projectKey); path.textContent = (inline ? project?.name : project?.path) ?? '';
-    count.textContent = `${state.entries.length} 条记忆`;
-    const next = `${state.projectKey}:${state.listVersion ?? state.entries.map(entry => entry.id).join('|')}`;
+    if (shownProject !== state.projectKey) { shownProject = state.projectKey; filter = 'active'; }
+    const allEntries = new Map(state.entries.map(entry => [entry.id, entry]));
+    const governanceOf = entry => entry.governance ?? state.governance?.[entry.id];
+    const recall = new Set(state.recallIds ?? state.entries.filter(entry => ['confirmed', 'unverified', undefined].includes(governanceOf(entry)?.status)).map(entry => entry.id));
+    const groupOf = entry => governanceOf(entry)?.status === 'deprecated' ? 'deprecated' : recall.has(entry.id) ? 'active' : 'other';
+    const groups = { active: [], deprecated: [], other: [] };
+    for (const entry of state.entries) groups[groupOf(entry)].push(entry);
+    const activeTab = tabs.find(tab => tab.key === filter).tab;
+    for (const { tab, total, key, label } of tabs) {
+      const length = groups[key].length;
+      if (total.textContent !== String(length)) total.textContent = String(length);
+      tab.setAttribute('aria-label', `${label}，${length} 条记忆`);
+      tab.setAttribute('aria-selected', String(key === filter));
+      tab.tabIndex = key === filter ? 0 : -1;
+      tab.disabled = state.busy || !state.loaded || !state.projectKey;
+    }
+    results.setAttribute('aria-labelledby', activeTab.id);
+    const visible = groups[filter];
+    const next = `${state.projectKey}:${filter}:${state.listVersion ?? visible.map(entry => entry.id).join('|')}`;
+    const describeLink = id => allEntries.has(id) ? `${allEntries.get(id).title || '未命名记忆'}（${id}）` : `已移除（${id}）`;
     const structure = signature !== next;
     const sync = (entry, controls) => {
       const issues = controller.validation?.(entry.id) ?? {};
       if (controls.title.value !== entry.title) controls.title.value = entry.title;
       if (controls.content.value !== entry.content) controls.content.value = entry.content;
+      const governance = governanceOf(entry);
+      const group = groupOf(entry);
+      controls.badge.dataset.state = group;
+      controls.badge.textContent = group === 'active' ? '启用' : group === 'deprecated' ? '已弃用' : ['confirmed', 'unverified'].includes(governance?.status) ? '未启用' : GOVERNANCE_STATUS_LABELS[governance?.status] ?? '未启用';
+      controls.governance.textContent = governanceSummary(governance);
+      controls.governance.hidden = !controls.governance.textContent;
+      const deprecationDetails = event => [event?.reason && `原因：${event.reason}`, event?.at && `弃用时间：${event.at}`,
+        event?.supersededBy && `替代记忆：${describeLink(event.supersededBy)}`].filter(Boolean);
+      const details = [...deprecationDetails(governance?.deprecation)];
+      const predecessor = governance?.supersedes ?? entry.supersedes;
+      if (predecessor) details.push(`前序记忆：${describeLink(predecessor)}`);
+      const successor = governance?.deprecation?.supersededBy;
+      if (recall.has(successor)) details.push('替代记忆仍为当前结论，处理后才能恢复。');
+      controls.deprecation.textContent = details.join('\n');
+      controls.deprecation.hidden = details.length === 0;
+      const revisions = governance?.history ?? [];
+      controls.revisions.hidden = revisions.length === 0;
+      const revisionText = revisions.map(revision => [
+        `修订 ${revision.revision} · ${GOVERNANCE_STATUS_LABELS[revision.status] ?? revision.status}`,
+        revision.title, revision.content, ...deprecationDetails(revision.deprecation),
+      ].filter(Boolean).join('\n')).join('\n\n');
+      if (controls.revisionText.textContent !== revisionText) controls.revisionText.textContent = revisionText;
+      const current = group === 'active';
+      controls.title.readOnly = controls.content.readOnly = !current;
+      const action = current ? 'deprecate' : governance?.status === 'deprecated' ? 'restore' : null;
+      controls.action = action;
+      controls.restoreBlocked = action === 'restore' && recall.has(successor);
+      controls.govern.hidden = !state.canGovern || !action;
+      const label = action === 'restore' ? '恢复启用' : '弃用';
+      controls.govern.textContent = label;
+      controls.govern.setAttribute('aria-label', `${label}记忆：${entry.title || '未命名记忆'}`);
       controls.title.setCustomValidity(issues.title ?? ''); controls.content.setCustomValidity(issues.content ?? '');
       controls.title.setAttribute('aria-invalid', String(!!issues.title)); controls.content.setAttribute('aria-invalid', String(!!issues.content));
       controls.validation.textContent = Object.values(issues).join(' '); controls.validation.hidden = !Object.keys(issues).length;
@@ -140,47 +237,63 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
     if (structure) {
       const active = doc.activeElement, focused = [...rows.values()].find(controls => controls.row.contains(active));
       signature = next;
-      const ids = new Set(state.entries.map(entry => entry.id));
+      const ids = new Set(visible.map(entry => entry.id));
       for (const [id, controls] of rows) if (!ids.has(id)) { controls.row.remove(); rows.delete(id); }
-      state.entries.forEach((entry, i) => {
+      visible.forEach((entry, i) => {
         let controls = rows.get(entry.id);
         if (!controls) {
           const row = el('li', entry.id === state.highlightId ? 'km-item km-highlight' : 'km-item'); row.dataset.id = entry.id;
           const head = el('div', 'km-item-head'), title = el('input'); title.type = 'text'; title.placeholder = '记忆标题';
           title.addEventListener('input', () => controller.update(entry.id, 'title', title.value));
-          const remove = button('km-delete', '', () => requestConfirmation(`从草稿中删除“${title.value || '未命名记忆'}”？点击保存后才会删除原生记忆。`, () => controller.remove(entry.id), '删除记忆'));
+          const remove = button('km-delete', '', () => requestConfirmation(`从草稿中删除“${title.value || '未命名记忆'}”？点击“保存记忆”后将从项目记忆中物理删除。`, () => controller.remove(entry.id), '物理删除记忆'));
           const trash = doc.createElementNS('http://www.w3.org/2000/svg','svg');
           for (const [key, value] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.75','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'})) trash.setAttribute(key,value);
           for (const d of ['M3 6h18','M19 6l-1 14H6L5 6','M9 6V3h6v3','M10 10v7','M14 10v7']) { const p = doc.createElementNS('http://www.w3.org/2000/svg','path'); p.setAttribute('d',d); trash.append(p); } remove.append(trash);
           const number = el('span', 'km-number'), content = el('textarea'); content.placeholder = '需要此项目记住的内容';
           content.addEventListener('input', () => controller.update(entry.id, 'content', content.value));
           const counts = el('p', 'km-counts'), validation = el('p', 'km-validation'); validation.setAttribute('aria-live','polite');
-          head.append(number, title, remove); row.append(head, content, counts, validation);
-          controls = { row, title, content, remove, number, counts, validation, index: i }; rows.set(entry.id, controls);
+          const meta = el('div', 'km-item-meta'), badge = el('span', 'km-state'), rowActions = el('div', 'km-item-actions');
+          const governance = el('p', 'km-governance'), deprecation = el('p', 'km-details');
+          const revisions = el('details', 'km-details'), revisionText = el('p');
+          revisions.append(el('summary', '', '修订历史'), revisionText);
+          const govern = button('km-govern', '', () => {
+            const action = controls.action, label = govern.textContent;
+            if (govern.disabled || !action) return;
+            const outcome = action === 'restore' ? '恢复后，这条记忆将重新参与项目召回。' : '弃用后，这条记忆将退出项目召回，历史会保留。';
+            requestConfirmation(`${label}“${title.value || '未命名记忆'}”？${outcome}`, () => { void controller.govern(action, entry.id); }, label);
+          });
+          rowActions.append(govern, remove); meta.append(badge, rowActions);
+          head.append(number, title); row.append(meta, head, governance, content, counts, validation, deprecation, revisions);
+          controls = { row, title, content, remove, number, counts, validation, governance, deprecation, revisions, revisionText, govern, badge, index: i }; rows.set(entry.id, controls);
         }
         controls.index = i; controls.number.textContent = String(i + 1);
         controls.title.setAttribute('aria-label', `第 ${i + 1} 条记忆标题`); controls.content.setAttribute('aria-label', `第 ${i + 1} 条记忆正文`);
-        controls.remove.setAttribute('aria-label', `删除第 ${i + 1} 条记忆`); controls.remove.title = `删除第 ${i + 1} 条记忆`;
+        controls.remove.setAttribute('aria-label', `物理删除第 ${i + 1} 条记忆`); controls.remove.title = `物理删除第 ${i + 1} 条记忆`;
         if (list.children[i] !== controls.row) list.insertBefore(controls.row, list.children[i] ?? null);
         sync(entry, controls);
       });
-      if (focused && !active.isConnected) (list.children[Math.min(focused.index, list.children.length - 1)]?.querySelector('input') ?? add).focus();
+      if (focused && !active.isConnected) (list.children[Math.min(focused.index, list.children.length - 1)]?.querySelector('input') ?? activeTab).focus();
     } else if (previousEntries !== state.entries) {
       for (const id of state.changedIds ?? rows.keys()) {
-        const controls = rows.get(id); if (controls) sync(state.entries[controls.index], controls);
+        const controls = rows.get(id); if (controls) sync(allEntries.get(id), controls);
       }
     }
-    if (structure || rowBusy !== state.busy) for (const controls of rows.values()) controls.title.disabled = controls.content.disabled = controls.remove.disabled = state.busy;
-    rowBusy = state.busy; previousEntries = state.entries;
-    empty.hidden = state.loaded && state.projects.length > 0 && state.entries.length > 0;
-    empty.textContent = state.busy && !state.loaded ? '正在读取项目记忆…' : !state.loaded ? '未能读取记忆。请点击“重新读取”。' : !state.projects.length ? '暂无本地项目。创建项目后点击“重新读取”。' : '还没有记忆。点击“添加记忆”开始。';
+    for (const controls of rows.values()) {
+      controls.title.disabled = controls.content.disabled = controls.remove.disabled = state.busy || state.needsRefresh;
+      controls.govern.disabled = state.busy || state.dirty || state.needsRefresh || controls.restoreBlocked;
+      controls.govern.title = controls.restoreBlocked ? '替代记忆仍启用，暂不能恢复' : state.dirty ? '请先保存或放弃草稿' : controls.govern.textContent;
+    }
+    previousEntries = state.entries;
+    empty.hidden = state.loaded && state.projects.length > 0 && visible.length > 0;
+    empty.textContent = state.busy && !state.loaded ? '正在读取项目记忆…' : !state.loaded ? '未能读取记忆。请点击“重新读取”。' : !state.projects.length ? '暂无本地项目。创建项目后点击“重新读取”。' : MEMORY_FILTERS.find(tab => tab.key === filter).empty;
     error.hidden = !state.error; error.textContent = state.error;
-    add.disabled = state.busy || !state.loaded || !state.projectKey || state.needsRefresh || state.entries.length >= MAX_ENTRIES;
+    add.hidden = filter !== 'active';
+    add.disabled = filter !== 'active' || state.busy || !state.loaded || !state.projectKey || state.needsRefresh || state.entries.length >= MAX_ENTRIES;
     refresh.disabled = dismiss.disabled = cancel.disabled = state.busy;
     save.disabled = state.busy || !state.dirty || state.needsRefresh || (state.invalidCount ?? 0) > 0;
     save.textContent = state.busy ? '处理中…' : '保存记忆';
     status.textContent = state.busy ? '正在处理，请勿关闭或重载插件…' : state.message || (state.dirty ? '有未保存的修改' : inline ? '' : state.following ? '自动跟随当前面板项目 · 不会自动保存' : '只读取，不会自动保存');
-    if (state.pinned && !state.dirty && !state.busy && !state.message && !state.error) status.textContent = '仅定位提醒所属项目 · 未自动删除或保存';
+    if (state.pinned && !state.dirty && !state.busy && !state.message && !state.error) status.textContent = '已定位提醒所属项目';
     if (!focusedReminder && state.loaded && !state.busy && state.highlightId) {
       const row = [...list.children].find(node => node.dataset.id === state.highlightId);
       if (row) { focusedReminder = true; row.scrollIntoView({ block: 'center' }); row.querySelector('input')?.focus(); }
@@ -190,7 +303,7 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
     if (inline) return; // A docked region must not trap the host's keyboard focus.
     if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); close(); return; }
     if (event.key !== 'Tab') return;
-    const focusable = [...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),textarea:not(:disabled),select:not(:disabled)')];
+    const focusable = [...dialog.querySelectorAll('button:not(:disabled):not([hidden]):not([tabindex="-1"]),input:not(:disabled),textarea:not(:disabled),select:not(:disabled),details:not([hidden]) > summary,.km-results')];
     const first = focusable[0]; const last = focusable.at(-1);
     if (event.shiftKey && (doc.activeElement === first || doc.activeElement === dialog)) { event.preventDefault(); last?.focus(); }
     else if (!event.shiftKey && (doc.activeElement === last || doc.activeElement === dialog)) { event.preventDefault(); first?.focus(); }
@@ -215,7 +328,8 @@ export function installMemoryEntry(pi, access, doc = document, { connectContext 
     catch { context = { get() { throw Object.assign(new Error('PANEL_CONTEXT_UNAVAILABLE'), { code: 'PANEL_CONTEXT_UNAVAILABLE' }); }, subscribe: () => () => {} }; }
     opening = false;
     if (stopped) { context.stop?.(); return; }
-    const controller = createMemoryEditor(access, { context }); const layer = pi.ui.openLayer(); let dispose;
+    const controller = createMemoryEditor(access, { context });
+    const layer = pi.ui.openLayer(); let dispose;
     const cleanup = () => { dispose?.(); controller.stop(); context.stop?.(); layer.close(); opened = null; };
     try { dispose = mountMemoryEditor(layer.element, controller, cleanup, doc); }
     catch (error) { cleanup(); throw error; }

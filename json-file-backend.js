@@ -1,189 +1,176 @@
 'use strict';
-// JS 文件后端：把项目记忆存到该项目自己的 .knowstack/memory.json。
-// 设计目标与 powercontext-backend.js 保持同一套接口（read/append/mutate/replace/resolveScope/health），
-// 这样 memory-service.js 只需按 kind 选择后端对象，不必再走宿主 SQLite 的 rpc 通道。
+// JSON 文件后端：项目自己的 .knowstack/memory.json 是 JSON 唯一权威存储。
 const crypto = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
+const {
+  SCHEMA_VERSION, MAX_HISTORY, MAX_FILE_BYTES, initialGovernance, reviseGovernance, snapshot,
+  transitionGovernance, revokeGovernance, sanitizeGovernance, isCurrentMemory, deprecateGovernance, restoreGovernance,
+} = require('./memory-governance.js');
 
-const SCHEMA_VERSION = 1;
 const MEMORY_FILE = '.knowstack/memory.json';
-// 与 memory-rules.mjs 的上限保持一致；真正校验仍由 service 侧完成，这里只做兜底防止文件被写坏。
 const MAX_ENTRIES = 2000;
-
 const failure = (code, message) => Object.assign(new Error(message || code), { code });
+const normalized = value => String(value ?? '').normalize('NFKC').replace(/\r\n/g, '\n').trim();
+const contentKey = value => crypto.createHash('sha256').update(normalized(value), 'utf8').digest('hex');
 
 function pathKey(value) {
   return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
 }
-
 function memoryPath(projectPath) {
   const base = String(projectPath || '').replace(/\\/g, '/').replace(/\/+$/, '');
   return `${base}/${MEMORY_FILE}`;
 }
-
 function joinPath(projectPath) {
-  // 交给宿主 fs 的路径保持 Windows 反斜杠风格，避免部分实现把 / 当普通字符。
   const base = String(projectPath || '').replace(/\//g, '\\').replace(/\\+$/, '');
   return `${base}\\.knowstack\\memory.json`;
 }
-
 function emptyDocument(projectPath) {
-  // 时间戳固定为纪元零点：同一空文件被重复 load 时必须得到相同 stamp，
-  // 否则“读取后紧接着写入”会被误判成跨窗口冲突。
-  return {
-    schemaVersion: SCHEMA_VERSION,
-    backend: 'json-file',
-    projectPath: String(projectPath || ''),
-    revision: 0,
-    updatedAt: new Date(0).toISOString(),
-    entries: [],
-  };
+  return { schemaVersion: 2, backend: 'json-file', projectPath: String(projectPath || ''),
+    revision: 0, updatedAt: new Date(0).toISOString(), entries: [] };
 }
-
 function sanitizeDocument(parsed, projectPath) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw failure('JSON_FILE_INVALID', 'memory.json 根节点必须是对象');
   if (!Array.isArray(parsed.entries)) throw failure('JSON_FILE_INVALID', 'memory.json 缺少 entries 数组');
+  const sourceVersion = Number.isInteger(parsed.schemaVersion) ? parsed.schemaVersion : 1;
+  if (![1, 2, SCHEMA_VERSION].includes(sourceVersion)) throw failure('JSON_FILE_INVALID', `不支持的 memory.json schemaVersion: ${sourceVersion}`);
   const seen = new Set();
-  const cleaned = parsed.entries.map(entry => {
-    if (!entry || typeof entry.id !== 'string' || !entry.id || typeof entry.title !== 'string' || typeof entry.content !== 'string') {
-      throw failure('JSON_FILE_INVALID', 'memory.json 含无效记忆条目');
-    }
+  const entries = parsed.entries.map(entry => {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || typeof entry.id !== 'string' || !entry.id ||
+        typeof entry.title !== 'string' || typeof entry.content !== 'string') throw failure('JSON_FILE_INVALID', 'memory.json 含无效记忆条目');
     if (seen.has(entry.id)) throw failure('JSON_FILE_INVALID', 'memory.json 含重复记忆 ID');
     seen.add(entry.id);
-    return {
-      id: entry.id,
-      title: entry.title,
-      content: entry.content,
+    if (sourceVersion >= 2 && Object.keys(entry).some(key => !['id', 'title', 'content', 'createdAt', 'updatedAt', 'governance'].includes(key))) {
+      throw failure('JSON_FILE_INVALID', 'memory.json 含未知记忆字段');
+    }
+    return { id: entry.id, title: entry.title, content: entry.content,
       ...(typeof entry.createdAt === 'string' ? { createdAt: entry.createdAt } : {}),
       ...(typeof entry.updatedAt === 'string' ? { updatedAt: entry.updatedAt } : {}),
-    };
+      governance: sourceVersion === 1 ? initialGovernance(entry) : sanitizeGovernance(entry.governance) };
   });
-  if (cleaned.length > MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
-  return {
-    schemaVersion: Number.isInteger(parsed.schemaVersion) ? parsed.schemaVersion : SCHEMA_VERSION,
-    backend: 'json-file',
+  if (entries.length > MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
+  return { schemaVersion: sourceVersion, backend: 'json-file',
     projectPath: typeof parsed.projectPath === 'string' && parsed.projectPath ? parsed.projectPath : String(projectPath || ''),
     revision: Number.isInteger(parsed.revision) && parsed.revision >= 0 ? parsed.revision : 0,
-    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date(0).toISOString(),
-    entries: cleaned,
-  };
+    updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date(0).toISOString(), entries };
 }
 
 function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
   const available = typeof readText === 'function' && typeof writeText === 'function';
-  // 每个项目文件一条串行队列：同一文件的写入必须依次落地，避免并发读改写互相覆盖。
   const tails = new Map();
   const stamps = new Map();
   const healthCache = new Map();
-
   function bindingOf(projectPath) {
     const identity = pathKey(projectPath);
     return { kind: 'json-file', identity, file: memoryPath(projectPath) };
   }
-
-  function stampFor(projectPath, document) {
-    const revision = Number.isInteger(document?.revision) ? document.revision : 0;
-    return `${revision}:${document?.updatedAt || ''}`;
+  function stampFor(_projectPath, document) {
+    return `${Number.isInteger(document?.revision) ? document.revision : 0}:${document?.updatedAt || ''}`;
   }
-
   async function load(projectPath) {
     if (!available) throw failure('JSON_FILE_UNAVAILABLE', '插件缺少读取/写入 .knowstack/memory.json 的文件授权');
     const file = joinPath(projectPath);
     let raw;
-    try {
-      raw = await readText(file);
-    } catch (error) {
+    try { raw = await readText(file); }
+    catch (error) {
       const message = String(error?.message || error || '');
       const code = String(error?.code || error?.errorCode || '');
-      // 宿主把「文件不存在」报成 NOT_FOUND（消息形如 path not found: …），并不总是 ENOENT 文本；
-      // 缺失文件是正常起点：首次写入时创建，必须按空记忆处理，不能变成读取失败。
       if (code === 'NOT_FOUND' || code === 'ENOENT' || /ENOENT|no such file|not exist|not found|找不到|不存在/i.test(message)) {
         const document = emptyDocument(projectPath);
         stamps.set(pathKey(projectPath), stampFor(projectPath, document));
         return document;
       }
-      // 面板视图、卡片等非工具调用由宿主按「当前工作区」解析文件根：会话项目不在该工作区内时
-      // 读取会被拒绝。这类失败与文件损坏无关，必须给出可识别、可解释的错误码，其余错误失败关闭。
-      if (code === 'INVALID_ARGUMENT' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED'
-        || /escapes the plugin's root|PERMISSION_DENIED|does not support remote/i.test(message)) {
-        throw failure('JSON_FILE_OUTSIDE_WORKSPACE',
-          `插件文件授权只覆盖当前工作区，无法读取 ${file}（该目录不属于当前工作区）。请把该项目作为当前工作区后重开面板。`);
+      if (code === 'INVALID_ARGUMENT' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED' ||
+          /escapes the plugin's root|PERMISSION_DENIED|does not support remote/i.test(message)) {
+        throw failure('JSON_FILE_OUTSIDE_WORKSPACE', `插件文件授权只覆盖当前工作区，无法读取 ${file}（该目录不属于当前工作区）。请把该项目作为当前工作区后重开面板。`);
       }
       throw failure('JSON_FILE_READ_FAILED', `读取 ${file} 失败：${message}`);
     }
     let parsed;
-    try {
-      parsed = JSON.parse(raw);
-    } catch (error) {
-      throw failure('JSON_FILE_INVALID', `${file} 不是合法 JSON：${error.message}`);
-    }
+    try { parsed = JSON.parse(raw); }
+    catch (error) { throw failure('JSON_FILE_INVALID', `${file} 不是合法 JSON：${error.message}`); }
     const document = sanitizeDocument(parsed, projectPath);
     stamps.set(pathKey(projectPath), stampFor(projectPath, document));
     return document;
   }
-
   function serialize(projectPath, execute) {
     const key = pathKey(projectPath);
     const prior = tails.get(key) || Promise.resolve();
     const pending = prior.then(execute, execute);
-    // 队列尾部只吸收异常，真实错误仍由调用者收到。
     tails.set(key, pending.catch(() => {}));
     return pending;
   }
-
   async function persist(projectPath, document) {
     const file = joinPath(projectPath);
-    if (!Array.isArray(document.entries) || document.entries.length > MAX_ENTRIES) {
-      throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
-    }
-    const next = {
-      ...document,
-      backend: 'json-file',
-      projectPath: String(projectPath || ''),
-      revision: (document.revision || 0) + 1,
-      updatedAt: new Date(now()).toISOString(),
-      entries: document.entries,
-    };
-    try {
-      await writeText(file, `${JSON.stringify(next, null, 2)}\n`);
-    } catch (error) {
-      throw Object.assign(failure('JSON_FILE_WRITE_FAILED', `写入 ${file} 失败：${String(error?.message || error)}`), { writeAttempted: true });
-    }
-    // writeText 无事务语义：写后必须回读核对，失败按结果待确认处理，不能继续覆盖。
+    if (!Array.isArray(document.entries) || document.entries.length > MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
+    const needsV3 = document.schemaVersion === SCHEMA_VERSION || document.entries.some(entry => {
+      const g = entry.governance;
+      return g?.deprecation || g?.supersedes || g?.history?.some(item => item.deprecation);
+    });
+    const next = { ...document, schemaVersion: needsV3 ? SCHEMA_VERSION : 2, backend: 'json-file', projectPath: String(projectPath || ''),
+      revision: (document.revision || 0) + 1, updatedAt: new Date(now()).toISOString(),
+      entries: document.entries.map(entry => ({ id: entry.id, title: entry.title, content: entry.content,
+        ...(typeof entry.createdAt === 'string' ? { createdAt: entry.createdAt } : {}),
+        ...(typeof entry.updatedAt === 'string' ? { updatedAt: entry.updatedAt } : {}), governance: sanitizeGovernance(entry.governance) })) };
+    const serialized = `${JSON.stringify(next, null, 2)}\n`;
+    if (Buffer.byteLength(serialized, 'utf8') > MAX_FILE_BYTES) throw failure('MEMORY_STORAGE_LIMIT', `memory.json 超过 ${MAX_FILE_BYTES} 字节预算`);
+    try { await writeText(file, serialized); }
+    catch (error) { throw Object.assign(failure('JSON_FILE_WRITE_FAILED', `写入 ${file} 失败：${String(error?.message || error)}`), { writeAttempted: true }); }
     try {
       const verified = sanitizeDocument(JSON.parse(await readText(file)), projectPath);
-      if (verified.revision !== next.revision || JSON.stringify(verified.entries) !== JSON.stringify(next.entries)) {
-        throw new Error('read-back mismatch');
-      }
+      if (!isDeepStrictEqual(verified, next)) throw new Error('read-back mismatch');
     } catch (error) {
       throw Object.assign(failure('JSON_FILE_READ_BACK_MISMATCH', `写入后回读 ${file} 失败：${String(error?.message || error)}`), { writeAttempted: true });
     }
     stamps.set(pathKey(projectPath), stampFor(projectPath, next));
     return next;
   }
-
   function assertStamp(projectPath, basis) {
     const expected = basis?.stamp;
     const actual = stamps.get(pathKey(projectPath));
-    if (expected && actual && expected !== actual) throw failure('JSON_FILE_CONFLICT', '记忆文件已被其他窗口修改，请重新读取后再写');
+    if (typeof expected !== 'string' || !actual || expected !== actual) throw failure('JSON_FILE_CONFLICT', '记忆文件已被其他窗口修改，请重新读取后再写');
   }
-
-  async function runGuard(guard) {
-    if (typeof guard === 'function') await guard();
+  async function runGuard(guard) { if (typeof guard === 'function') return guard(); }
+  const publicEntry = entry => ({ id: entry.id, title: entry.title, content: entry.content,
+    ...(typeof entry.createdAt === 'string' ? { createdAt: entry.createdAt } : {}),
+    ...(typeof entry.updatedAt === 'string' ? { updatedAt: entry.updatedAt } : {}), governance: sanitizeGovernance(entry.governance, true) });
+  function tombstoneFor(entries, item) {
+    const key = typeof item.semanticKey === 'string' && item.semanticKey.trim() ? item.semanticKey.trim() : null;
+    const textHash = contentKey(item.content);
+    return entries.find(entry => entry.governance?.status === 'revoked' &&
+      (entry.governance.revokeScope === 'topic'
+        ? (!!key && entry.governance.semanticKey === key) || contentKey(entry.content) === textHash
+        : contentKey(entry.content) === textHash));
   }
-
-  const publicEntry = entry => ({ id: entry.id, title: entry.title, content: entry.content });
+  function assertNotRevoked(entries, item) {
+    const tombstone = tombstoneFor(entries, item);
+    if (tombstone) throw failure('MEMORY_REVOKED', `该内容受撤回墓碑保护（id=${tombstone.id}），不能重新保存。`);
+  }
+  function topicConflicts(entries, item, excludedIds = new Set()) {
+    if (!item.semanticKey) return [];
+    return entries.filter(entry => !excludedIds.has(entry.id) && entry.governance?.status === 'confirmed' &&
+      entry.governance.semanticKey === item.semanticKey && normalized(entry.content) !== normalized(item.content)).map(entry => entry.id);
+  }
+  function isHiddenByTopicTombstone(entries, entry) {
+    return entries.some(candidate => candidate.governance?.status === 'revoked' && candidate.governance.revokeScope === 'topic' &&
+      candidate.id !== entry.id && candidate.governance.semanticKey && candidate.governance.semanticKey === entry.governance?.semanticKey);
+  }
+  const isRecallable = (entries, entry) => isCurrentMemory(entry) && !isHiddenByTopicTombstone(entries, entry);
+  function appendConflicts(existing, batch, item) {
+    const sameTopic = entry => entry.id !== item.id && normalized(entry.content) !== normalized(item.content) &&
+      ((item.governance.semanticKey && entry.governance?.semanticKey === item.governance.semanticKey) || normalized(entry.title).toLowerCase() === normalized(item.title).toLowerCase());
+    return [...existing.filter(entry => sameTopic(entry) && isRecallable(existing, entry)), ...batch.filter(sameTopic)].map(entry => entry.id);
+  }
+  function assertNotDeprecated(entries, content) {
+    if (entries.some(entry => entry.governance?.status === 'deprecated' && contentKey(entry.content) === contentKey(content))) {
+      throw failure('MEMORY_DEPRECATED', '已弃用的正文不能通过普通写入重新生效。');
+    }
+  }
   function toReadResult(projectPath, document) {
     const binding = bindingOf(projectPath);
-    return {
-      status: 'read',
-      scopeId: binding.identity,
-      binding,
-      entries: document.entries.map(publicEntry),
-      refs: {},
-      stamp: stampFor(projectPath, document),
-    };
+    const allEntries = document.entries.map(publicEntry);
+    const entries = document.entries.filter(entry => isRecallable(document.entries, entry)).map(publicEntry);
+    return { status: 'read', scopeId: binding.identity, binding, entries, refs: {}, stamp: stampFor(projectPath, document), allEntries };
   }
-
   async function read(owner, pinned = null, options = {}) {
     await runGuard(options.guard);
     const projectPath = owner?.projectPath;
@@ -191,7 +178,20 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     if (pinned?.binding?.kind && pinned.binding.kind !== 'json-file') throw failure('BACKEND_CHANGED', '读取凭证属于其他后端');
     return toReadResult(projectPath, await load(projectPath));
   }
-
+  function evidenceGovernance(item, status, extras = {}) {
+    const proof = item?.verifiedEvidence;
+    if (!proof) return initialGovernance(null);
+    return sanitizeGovernance({ status, evidenceStatus: 'verified', revision: 1, history: [],
+      evidenceHash: proof.evidenceHash, sourceHash: proof.sourceHash, source: proof.source,
+      ...(item.assertion ? { assertion: item.assertion } : {}),
+      ...(typeof item.semanticKey === 'string' && item.semanticKey ? { semanticKey: item.semanticKey } : {}),
+      ...(extras.reviewBatchId ? { reviewBatchId: extras.reviewBatchId } : {}),
+      ...(extras.authorSessionId ? { authorSessionId: extras.authorSessionId } : {}),
+      ...(extras.authorTurnId ? { authorTurnId: extras.authorTurnId } : {}),
+      ...(extras.reviewOperation ? { reviewOperation: extras.reviewOperation } : {}),
+      ...(extras.targetMemoryId ? { targetMemoryId: extras.targetMemoryId } : {}),
+      ...(extras.conflictsWith?.length ? { conflictsWith: extras.conflictsWith } : {}) });
+  }
   async function append(owner, basis, items, options = {}) {
     const projectPath = owner?.projectPath;
     if (!projectPath) throw failure('JSON_FILE_NO_PROJECT', '缺少项目路径');
@@ -200,31 +200,55 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
       await runGuard(options.guard);
       const document = await load(projectPath);
       assertStamp(projectPath, basis);
-      const created = new Map();
-      const pending = [];
+      const created = new Map(); const pending = []; const skipped = [];
       const timestamp = new Date(now()).toISOString();
       for (const item of items) {
         const title = typeof item?.title === 'string' ? item.title.trim() : '';
         const content = typeof item?.content === 'string' ? item.content.trim() : '';
         if (!title || !content) continue;
-        // 同一文件内按标题去重：重复候选不再新增，避免自动保存反复堆叠同一条事实。
-        if (document.entries.some(entry => entry.title === title)) continue;
+        if (!item.verifiedEvidence || !item.reviewBatchId || !item.authorSessionId) throw failure('MEMORY_EVIDENCE_MISSING', 'JSON-file 写入必须提供服务端已核验的证据和候选批次元数据');
+        const semanticKey = typeof item.semanticKey === 'string' && item.semanticKey.trim() ? item.semanticKey.trim() : contentKey(content);
+        const proposed = { ...item, content, semanticKey };
+        assertNotRevoked(document.entries, proposed);
+        assertNotDeprecated(document.entries, content);
+        const sameContent = entry => normalized(entry.content) === normalized(content);
+        const rejected = document.entries.filter(entry => entry.governance.status === 'rejected' && sameContent(entry));
+        const proof = item.verifiedEvidence;
+        if (pending.some(sameContent) || document.entries.some(entry => !['revoked', 'rejected'].includes(entry.governance.status) && sameContent(entry)) ||
+            rejected.some(entry => {
+              const previous = entry.governance;
+              return previous.sourceHash === proof.sourceHash && previous.source?.sessionId === proof.source?.sessionId &&
+                (!previous.source.turnId || !proof.source.turnId || previous.source.turnId === proof.source.turnId);
+            })) {
+          skipped.push({ title, reason: 'duplicate' });
+          continue;
+        }
         if (document.entries.length + pending.length >= MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
-        const generated = `knowstack-${crypto.randomBytes(16).toString('hex')}`;
-        const id = typeof item.id === 'string' && item.id && !document.entries.some(entry => entry.id === item.id) ? item.id : generated;
-        created.set(item.id ?? id, id);
-        pending.push({ id, title, content, createdAt: timestamp, updatedAt: timestamp });
+        const id = typeof item.id === 'string' && item.id && !document.entries.some(entry => entry.id === item.id) && !pending.some(entry => entry.id === item.id)
+          ? item.id : `knowstack-${crypto.randomBytes(16).toString('hex')}`;
+        const governance = evidenceGovernance({ ...item, semanticKey }, 'candidate', {
+          reviewBatchId: item.reviewBatchId, authorSessionId: item.authorSessionId, authorTurnId: item.authorTurnId,
+        });
+        const historicalTopic = document.entries.some(entry => entry.governance.status === 'deprecated' &&
+          (entry.governance.semanticKey === semanticKey || normalized(entry.title).toLowerCase() === normalized(title).toLowerCase()));
+        pending.push({ id, title, content, createdAt: timestamp, updatedAt: timestamp, governance, requiresReview: historicalTopic || rejected.length > 0 });
+        if (item.id) created.set(item.id, id);
       }
-      const after = pending.length ? await persist(projectPath, { ...document, entries: [...document.entries, ...pending] }) : document;
-      return {
-        status: 'saved',
+      const planned = pending.map(({ requiresReview, ...entry }) => ({ entry, requiresReview, conflictsWith: appendConflicts(document.entries, pending, entry) }));
+      const mode = planned.length ? await runGuard(options.guard) : null;
+      if (planned.length) assertStamp(projectPath, basis);
+      const autoSave = options.autoSave === true && (mode === undefined || mode?.autoSave === true);
+      const needsReview = !autoSave || planned.some(({ entry, requiresReview, conflictsWith }) =>
+        entry.governance.assertion !== 'explicit' || requiresReview || conflictsWith.length > 0);
+      const additions = planned.map(({ entry, conflictsWith }) => ({ ...entry, governance: sanitizeGovernance({ ...entry.governance,
+        status: needsReview ? 'candidate' : 'confirmed', ...(conflictsWith.length ? { conflictsWith } : {}) }) }));
+      const after = additions.length ? await persist(projectPath, { ...document, entries: [...document.entries, ...additions] }) : document;
+      const added = additions.map(publicEntry);
+      return { status: needsReview && added.length ? 'awaiting_review' : added.length ? 'saved' : 'skipped',
         after: { entries: after.entries.map(publicEntry), stamp: stampFor(projectPath, after), refs: {} },
-        created,
-        saved: pending.map(publicEntry),
-      };
+        created, saved: needsReview ? [] : added, candidates: needsReview ? added : [], skipped };
     });
   }
-
   async function mutate(owner, basis, operation, items, options = {}) {
     const projectPath = owner?.projectPath;
     if (!projectPath) throw failure('JSON_FILE_NO_PROJECT', '缺少项目路径');
@@ -241,22 +265,292 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
         for (const entry of document.entries) if (removing.has(entry.id)) changed.push(publicEntry(entry));
         const kept = document.entries.filter(entry => !removing.has(entry.id));
         if (changed.length) await persist(projectPath, { ...document, entries: kept });
-      } else {
-        const entries = document.entries.map(entry => ({ ...entry }));
-        for (const item of items) {
-          const target = entries.find(entry => entry.id === item.memoryId);
-          if (!target) continue;
-          if (typeof item.title === 'string' && item.title.trim()) target.title = item.title.trim();
-          if (typeof item.content === 'string' && item.content.trim()) target.content = item.content.trim();
-          target.updatedAt = timestamp;
-          changed.push({ id: target.id, title: target.title, content: target.content });
-        }
-        if (changed.length) await persist(projectPath, { ...document, entries });
+        return { operation, changed };
       }
-      return { operation, changed };
+      const entries = document.entries.map(entry => ({ ...entry }));
+      const proposals = items.map(item => {
+        const target = entries.find(entry => entry.id === item.memoryId);
+        if (!target) return null;
+        if (!isCurrentMemory(target)) throw failure('MEMORY_STATUS_INVALID', '该状态不能通过普通更新确认');
+        const title = typeof item.title === 'string' && item.title.trim() ? item.title.trim() : target.title;
+        const content = typeof item.content === 'string' && item.content.trim() ? item.content.trim() : target.content;
+        assertNotDeprecated(entries, content);
+        const semanticKey = typeof item.semanticKey === 'string' && item.semanticKey.trim() ? item.semanticKey.trim()
+          : target.governance?.semanticKey || contentKey(content);
+        const proposed = { id: target.id, title, content, semanticKey };
+        assertNotRevoked(entries, proposed);
+        const titleConflicts = entries.filter(entry => entry.id !== target.id && entry.governance?.status === 'confirmed' &&
+          normalized(entry.title).toLowerCase() === normalized(title).toLowerCase() && normalized(entry.content) !== normalized(content)).map(entry => entry.id);
+        return { item, target, title, content, semanticKey,
+          conflictsWith: [...new Set([...topicConflicts(entries, proposed, new Set([target.id])), ...titleConflicts])] };
+      }).filter(Boolean);
+      const batchConflicted = proposals.some(proposal => proposal.conflictsWith.length > 0) || proposals.some((proposal, index) =>
+        proposals.slice(index + 1).some(other => other.semanticKey === proposal.semanticKey && normalized(other.content) !== normalized(proposal.content)));
+      if (batchConflicted) {
+        const targets = new Set(proposals.map(proposal => proposal.target.id));
+        for (const proposal of proposals) {
+          if (entries.length >= MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
+          const { item, target, title, content, semanticKey, conflictsWith } = proposal;
+          const intra = proposals.filter(other => other !== proposal && other.semanticKey === semanticKey && normalized(other.content) !== normalized(content)).map(other => other.target.id);
+          const conflictIds = [...new Set([...conflictsWith, ...intra, ...[...targets].filter(id => id !== target.id)])];
+          const candidate = { id: `knowstack-${crypto.randomBytes(16).toString('hex')}`, title, content, createdAt: timestamp, updatedAt: timestamp,
+            governance: evidenceGovernance({ ...item, semanticKey, assertion: 'explicit' }, 'candidate', {
+              reviewBatchId: item.reviewBatchId, authorSessionId: item.authorSessionId, authorTurnId: item.authorTurnId,
+              targetMemoryId: target.id,
+              reviewOperation: 'update', conflictsWith: conflictIds,
+            }) };
+          entries.push(candidate);
+          changed.push({ ...publicEntry(candidate), status: 'awaiting_review', batchId: item.reviewBatchId, targetMemoryId: target.id });
+        }
+        await persist(projectPath, { ...document, entries });
+        return { operation, changed, candidates: changed, status: 'awaiting_review' };
+      }
+      for (const proposal of proposals) {
+        const { item, target, title, content, semanticKey } = proposal;
+        const proof = item.verifiedEvidence;
+        const governance = reviseGovernance(target, { ...(proof ? { status: 'confirmed', evidenceStatus: 'verified', evidence: proof, semanticKey } : {}) });
+        target.title = title;
+        target.content = content;
+        target.updatedAt = timestamp;
+        target.governance = governance;
+        changed.push(publicEntry(target));
+      }
+      if (changed.length) await persist(projectPath, { ...document, entries });
+      return { operation, changed, candidates: [], status: 'updated' };
     });
   }
-
+  async function revoke(owner, basis, items, options = {}) {
+    const projectPath = owner?.projectPath;
+    if (!projectPath) throw failure('JSON_FILE_NO_PROJECT', '缺少项目路径');
+    if (!Array.isArray(items) || !items.length) throw failure('JSON_FILE_INVALID', '撤回 items 必须是非空数组');
+    return serialize(projectPath, async () => {
+      await runGuard(options.guard);
+      const document = await load(projectPath); assertStamp(projectPath, basis);
+      const entries = document.entries.map(entry => ({ ...entry })); const changed = [];
+      for (const item of items) {
+        const target = entries.find(entry => entry.id === item.memoryId);
+        if (!target) throw failure('MEMORY_NOT_FOUND', '撤回目标不在当前记忆快照中');
+        if (!item.verifiedEvidence) throw failure('MEMORY_EVIDENCE_MISSING', '撤回必须提供经核验的用户原话证据');
+        const scope = item.scope;
+        const semanticKey = scope === 'topic' ? (item.semanticKey || target.governance?.semanticKey || contentKey(target.content)) : target.governance?.semanticKey;
+        target.governance = revokeGovernance(target, scope, item.reason, item.verifiedEvidence, new Date(now()).toISOString(), semanticKey);
+        target.updatedAt = new Date(now()).toISOString(); changed.push(publicEntry(target));
+      }
+      if (changed.length) {
+        await runGuard(options.guard);
+        assertStamp(projectPath, basis);
+        await persist(projectPath, { ...document, entries });
+      }
+      return { operation: 'revoke', changed };
+    });
+  }
+  const effectiveKey = entry => entry.governance.semanticKey || contentKey(entry.content);
+  const targetHash = entry => crypto.createHash('sha256').update(JSON.stringify(publicEntry(entry))).digest('hex');
+  function checkReplacement(entries, target, item, candidateId, enforceConflict) {
+    const semanticKey = effectiveKey(target);
+    assertNotRevoked(entries, { content: item.content, semanticKey });
+    assertNotDeprecated(entries, item.content);
+    if (contentKey(target.content) === contentKey(item.content) || entries.some(entry => entry.id !== candidateId &&
+        entry.id !== target.id && isRecallable(entries, entry) && contentKey(entry.content) === contentKey(item.content))) throw failure('MEMORY_REPLACEMENT_DUPLICATE');
+    const conflicts = entries.filter(entry => entry.id !== target.id && isRecallable(entries, entry) &&
+      (effectiveKey(entry) === semanticKey || normalized(entry.title).toLowerCase() === normalized(item.title).toLowerCase()));
+    if (enforceConflict && conflicts.length) throw failure('MEMORY_REPLACEMENT_CONFLICT');
+    return { semanticKey, conflicts };
+  }
+  function applyDeprecation(target, event) {
+    target.governance = deprecateGovernance(target, event, effectiveKey(target));
+    target.updatedAt = event.at;
+  }
+  async function deprecate(owner, basis, item, options = {}) {
+    const projectPath = owner?.projectPath;
+    if (!projectPath) throw failure('JSON_FILE_NO_PROJECT');
+    return serialize(projectPath, async () => {
+      await runGuard(options.guard);
+      const document = await load(projectPath); assertStamp(projectPath, basis);
+      const entries = document.entries;
+      const target = entries.find(entry => entry.id === item.memoryId);
+      if (!isRecallable(entries, target) || target.governance.revision !== item.targetRevision) throw failure('MEMORY_TARGET_CHANGED');
+      if (!options.manual && !item.proof) throw failure('MEMORY_EVIDENCE_MISSING');
+      if (target.governance.history.length >= MAX_HISTORY) throw failure('MEMORY_REVISION_LIMIT');
+      const at = new Date(now()).toISOString();
+      const event = { at, reason: item.reason, actorSessionId: owner.sessionId, batchId: item.batchId, ...(item.proof ? { proof: item.proof } : {}) };
+      let candidate, automatic = false;
+      if (item.replacement) {
+        const replacement = item.replacement;
+        const prior = entries.find(entry => {
+          const g = entry.governance;
+          return g.reviewOperation === 'supersede' && g.supersedes === target.id && g.authorSessionId === owner.sessionId &&
+            g.authorTurnId === owner.turnId && g.replacement.targetRevision === item.targetRevision && g.replacement.reason === item.reason &&
+            g.replacement.proof.evidenceHash === item.proof?.evidenceHash && g.evidenceHash === replacement.verifiedEvidence?.evidenceHash &&
+            g.assertion === replacement.assertion && entry.title === replacement.title && entry.content === replacement.content;
+        });
+        if (prior) return reviewBatchView(prior.governance.reviewBatchId, [prior], entries);
+        if (entries.length >= MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED');
+        const { semanticKey, conflicts } = checkReplacement(entries, target, replacement, null, false);
+        const mode = await runGuard(options.guard);
+        automatic = options.explicit === true && mode?.autoSave === true && !conflicts.length;
+        const id = `knowstack-${crypto.randomUUID()}`;
+        candidate = { id, title: replacement.title, content: replacement.content, createdAt: at, updatedAt: at,
+          governance: sanitizeGovernance({ ...evidenceGovernance({ ...replacement, semanticKey }, automatic ? 'confirmed' : 'candidate', {
+            reviewBatchId: item.batchId, authorSessionId: owner.sessionId, authorTurnId: owner.turnId, conflictsWith: conflicts.map(entry => entry.id),
+          }), reviewOperation: 'supersede', supersedes: target.id, replacement: {
+            targetRevision: item.targetRevision, targetHash: targetHash(target), reason: item.reason, proof: item.proof,
+          } }) };
+      }
+      if (!candidate || automatic) applyDeprecation(target, { ...event, ...(candidate ? { supersededBy: candidate.id } : {}) });
+      if (candidate) entries.push(candidate);
+      if (!candidate) await runGuard(options.guard);
+      await persist(projectPath, { ...document, entries });
+      if (candidate) return reviewBatchView(item.batchId, [candidate], entries);
+      return { status: 'deprecated', operation: 'deprecate', batchId: item.batchId, memoryId: target.id, deprecated: [publicEntry(target)], saved: [], skipped: [] };
+    });
+  }
+  async function restore(owner, basis, memoryId, options = {}) {
+    const projectPath = owner?.projectPath;
+    if (!projectPath) throw failure('JSON_FILE_NO_PROJECT');
+    return serialize(projectPath, async () => {
+      await runGuard(options.guard);
+      const document = await load(projectPath); assertStamp(projectPath, basis);
+      const target = document.entries.find(entry => entry.id === memoryId);
+      if (target?.governance.status !== 'deprecated') throw failure('MEMORY_STATUS_INVALID');
+      const semanticKey = effectiveKey(target);
+      assertNotRevoked(document.entries, { content: target.content, semanticKey });
+      assertNotDeprecated(document.entries.filter(entry => entry.id !== target.id), target.content);
+      if (document.entries.some(entry => isRecallable(document.entries, entry) &&
+          (effectiveKey(entry) === semanticKey || contentKey(entry.content) === contentKey(target.content) ||
+            normalized(entry.title).toLowerCase() === normalized(target.title).toLowerCase()))) throw failure('MEMORY_REPLACEMENT_CONFLICT');
+      target.governance = restoreGovernance(target);
+      target.updatedAt = new Date(now()).toISOString();
+      await runGuard(options.guard);
+      await persist(projectPath, document);
+      return { status: 'restored', memoryId, restored: [publicEntry(target)] };
+    });
+  }
+  async function reviewBatch(owner, basis, batchId, action, reviewerSessionId, options = {}) {
+    const projectPath = owner?.projectPath;
+    if (!projectPath) throw failure('JSON_FILE_NO_PROJECT', '缺少项目路径');
+    if (typeof basis?.stamp !== 'string' || typeof batchId !== 'string' || !batchId || !['approve', 'reject'].includes(action) || typeof reviewerSessionId !== 'string' || !reviewerSessionId) {
+      throw failure('MEMORY_REVIEW_INVALID', '审核请求或读取基准无效');
+    }
+    return serialize(projectPath, async () => {
+      await runGuard(options.guard);
+      const document = await load(projectPath);
+      if (stampFor(projectPath, document) !== basis.stamp) throw failure('JSON_FILE_CONFLICT', '审核前记忆文件已变化，请重新读取审核状态');
+      const batch = document.entries.filter(entry => entry.governance?.reviewBatchId === batchId);
+      if (!batch.length) throw failure('MEMORY_REVIEW_NOT_FOUND', '找不到持久化候选批次');
+      if (owner.sessionId !== reviewerSessionId || batch.some(entry => entry.governance.authorSessionId !== owner.sessionId)) throw failure('MEMORY_REVIEW_FORBIDDEN', '候选批次不属于当前会话');
+      const decision = action === 'approve' ? 'approved' : 'rejected';
+      const receipt = reviewBatchView(batchId, batch, document.entries);
+      if (receipt.status !== 'awaiting_review') {
+        if ((action === 'approve') === (receipt.status !== 'rejected')) return receipt;
+        throw failure('MEMORY_REVIEW_TERMINAL', '候选批次已完成相反的决定，不能反向覆盖');
+      }
+      if (batch.some(entry => entry.governance.status !== 'candidate')) throw failure('MEMORY_REVIEW_INVALID', '候选批次状态不一致');
+      if (action === 'approve') for (const entry of batch) {
+        if (entry.governance.reviewOperation === 'supersede') continue;
+        assertNotRevoked(document.entries, { content: entry.content, semanticKey: entry.governance.semanticKey });
+        assertNotDeprecated(document.entries, entry.content);
+        if (entry.governance.reviewOperation !== 'update' && appendConflicts(document.entries, batch, entry).length) {
+          throw failure('MEMORY_REVIEW_CONFLICT', '候选批次内或当前记忆中仍有同标题或同主题冲突');
+        }
+      }
+      const at = new Date(now()).toISOString();
+      const entries = document.entries.map(entry => ({ ...entry }));
+      if (action === 'approve' && options.disableLegacyUpdate && batch.some(entry => entry.governance.reviewOperation === 'update')) {
+        throw failure('MEMORY_LEGACY_UPDATE_DISABLED');
+      }
+      if (action === 'approve' && batch.some(entry => entry.governance.reviewOperation === 'supersede')) {
+        if (batch.length !== 1) throw failure('MEMORY_REVIEW_INVALID');
+        const candidate = batch[0];
+        const target = entries.find(entry => entry.id === candidate.governance.supersedes);
+        const data = candidate.governance.replacement;
+        if (!isRecallable(entries, target) || target.governance.revision !== data.targetRevision || targetHash(target) !== data.targetHash) {
+          throw failure('MEMORY_TARGET_CHANGED');
+        }
+        checkReplacement(entries, target, candidate, candidate.id, true);
+        applyDeprecation(target, { at, reason: data.reason, proof: data.proof, actorSessionId: owner.sessionId, batchId, supersededBy: candidate.id });
+      }
+      if (action === 'approve') {
+        for (const candidate of batch.filter(entry => entry.governance.reviewOperation === 'update')) {
+          const target = entries.find(entry => entry.id === candidate.governance.targetMemoryId);
+          if (!isRecallable(entries, target)) throw failure('MEMORY_REVIEW_INVALID', '更新候选目标已失效');
+          assertNotRevoked(entries, { content: candidate.content, semanticKey: candidate.governance.semanticKey });
+          const history = [...target.governance.history, snapshot(target)];
+          if (history.length > MAX_HISTORY) throw failure('MEMORY_REVISION_LIMIT', '单条记忆修订历史已满');
+          target.title = candidate.title;
+          target.content = candidate.content;
+          target.updatedAt = at;
+          target.governance = sanitizeGovernance({ ...target.governance, status: 'confirmed', evidenceStatus: 'verified',
+            revision: target.governance.revision + 1, history, evidenceHash: candidate.governance.evidenceHash,
+            sourceHash: candidate.governance.sourceHash, source: candidate.governance.source, semanticKey: candidate.governance.semanticKey });
+        }
+      }
+      const batchIds = new Set(batch.map(entry => entry.id));
+      const updated = entries.map(entry => {
+        if (!batchIds.has(entry.id)) return entry;
+        if (action === 'approve' && entry.governance.reviewOperation === 'update') {
+          const history = [...entry.governance.history, snapshot(entry)];
+          if (history.length > MAX_HISTORY) throw failure('MEMORY_REVISION_LIMIT', '候选审核历史已满');
+          entry.governance = sanitizeGovernance({ ...entry.governance, status: 'applied', revision: entry.governance.revision + 1,
+            history, reviewedAt: at, reviewerSessionId, reviewDecision: decision });
+        } else {
+          entry.governance = transitionGovernance(entry, action === 'approve' ? 'confirmed' : 'rejected', { reviewedAt: at, reviewerSessionId });
+        }
+        entry.updatedAt = at;
+        return entry;
+      });
+      await runGuard(options.guard);
+      const saved = await persist(projectPath, { ...document, entries: updated });
+      return reviewBatchView(batchId, saved.entries.filter(entry => entry.governance?.reviewBatchId === batchId), saved.entries);
+    });
+  }
+  function reviewBatchView(batchId, entries, allEntries) {
+    const governance = entries[0]?.governance;
+    if (entries.length === 1 && governance?.reviewOperation === 'supersede') {
+      const entry = entries[0];
+      const prior = allEntries.find(target => target.id === governance.supersedes);
+      const committed = entry.governance.reviewDecision === 'approved' ||
+        (entry.governance.status !== 'candidate' && entry.governance.reviewDecision !== 'rejected');
+      const status = committed ? 'superseded' : governance.reviewDecision === 'rejected' ? 'rejected' : 'awaiting_review';
+      return { status, operation: 'deprecate', batchId, memoryId: governance.supersedes, replacementId: entry.id,
+        authorSessionId: governance.authorSessionId, items: [publicEntry(entry)],
+        ...(prior && status === 'awaiting_review' ? { prior: publicEntry(prior) } : {}),
+        deprecated: committed && prior?.governance.status === 'deprecated' ? [publicEntry(prior)] : [],
+        saved: committed && isCurrentMemory(entry) ? [publicEntry(entry)] : [], skipped: [] };
+    }
+    // 审核决定保存在条目上。自动确认可从当前状态或第一份确认快照恢复，后续编辑不改变提交结果。
+    const confirmedSnapshot = entry => entry.governance.history.find(item => item.status === 'confirmed');
+    const committed = entries.every(entry => entry.governance.reviewDecision === 'approved' || entry.governance.status === 'confirmed' || confirmedSnapshot(entry));
+    const rejected = entries.every(entry => entry.governance.reviewDecision === 'rejected');
+    const status = committed ? (entries.every(entry => entry.governance.reviewDecision === 'approved') ? 'approved' : 'saved') : rejected ? 'rejected' : 'awaiting_review';
+    return { batchId, status, authorSessionId: governance?.authorSessionId,
+      items: entries.map(publicEntry),
+      updated: committed ? entries.filter(entry => entry.governance.reviewOperation === 'update')
+        .map(entry => allEntries.find(target => target.id === entry.governance.targetMemoryId)).filter(Boolean).map(publicEntry) : [],
+      saved: committed ? entries.filter(entry => entry.governance.reviewOperation !== 'update').map(entry => {
+        const original = confirmedSnapshot(entry);
+        return publicEntry(original ? { ...entry, title: original.title, content: original.content, updatedAt: original.updatedAt } : entry);
+      }) : [],
+      reviewerSessionId: governance?.reviewerSessionId, reviewedAt: governance?.reviewedAt, reviewDecision: governance?.reviewDecision };
+  }
+  async function getReviewBatch(owner, batchId, authorSessionId = owner?.sessionId, options = {}) {
+    await runGuard(options.guard);
+    const projectPath = owner?.projectPath;
+    if (!projectPath) throw failure('JSON_FILE_NO_PROJECT', '缺少项目路径');
+    const document = await load(projectPath);
+    const batch = document.entries.filter(entry => entry.governance?.reviewBatchId === batchId);
+    if (!batch.length) {
+      const entry = document.entries.find(item => item.governance.deprecation?.batchId === batchId);
+      if (!entry) return null;
+      const event = entry.governance.deprecation;
+      if (event.actorSessionId !== authorSessionId) throw failure('MEMORY_REVIEW_FORBIDDEN', '弃用记录不属于当前会话');
+      if (event.supersededBy) return { status: 'superseded', operation: 'deprecate', batchId, memoryId: entry.id,
+        replacementId: event.supersededBy, deprecated: [publicEntry(entry)], saved: [], skipped: [] };
+      return { status: 'deprecated', operation: 'deprecate', batchId, memoryId: entry.id, deprecated: [publicEntry(entry)], saved: [], skipped: [] };
+    }
+    if (batch.some(entry => entry.governance.authorSessionId !== authorSessionId)) throw failure('MEMORY_REVIEW_FORBIDDEN', '候选批次不属于当前会话');
+    return reviewBatchView(batchId, batch, document.entries);
+  }
   async function replace(owner, basis, entries, options = {}) {
     const projectPath = owner?.projectPath;
     if (!projectPath) throw failure('JSON_FILE_NO_PROJECT', '缺少项目路径');
@@ -264,44 +558,37 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     if (entries.length > MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
     return serialize(projectPath, async () => {
       await runGuard(options.guard);
-      const document = await load(projectPath);
-      assertStamp(projectPath, basis);
-      const timestamp = new Date(now()).toISOString();
-      const seen = new Set();
+      const document = await load(projectPath); assertStamp(projectPath, basis);
+      const timestamp = new Date(now()).toISOString(); const oldById = new Map(document.entries.map(entry => [entry.id, entry])); const seen = new Set();
       const next = entries.map(entry => {
         if (!entry || typeof entry.id !== 'string' || !entry.id || seen.has(entry.id)) throw failure('JSON_FILE_INVALID', 'entries 含无效或重复 ID');
         seen.add(entry.id);
-        return {
-          id: entry.id,
-          title: typeof entry.title === 'string' ? entry.title : '',
-          content: typeof entry.content === 'string' ? entry.content : '',
-          createdAt: typeof entry.createdAt === 'string' ? entry.createdAt : timestamp,
-          updatedAt: timestamp,
-        };
+        const previous = oldById.get(entry.id); const title = typeof entry.title === 'string' ? entry.title : ''; const content = typeof entry.content === 'string' ? entry.content : '';
+        const unchanged = previous && previous.title === title && previous.content === content;
+        if (unchanged) return previous;
+        if (previous && !isRecallable(document.entries, previous)) throw failure('MEMORY_STATUS_INVALID');
+        assertNotRevoked(document.entries, { content, semanticKey: previous?.governance.semanticKey });
+        assertNotDeprecated(document.entries, content);
+        const governance = previous ? reviseGovernance(previous) : initialGovernance(null);
+        return { id: entry.id, title, content, createdAt: previous?.createdAt ?? (typeof entry.createdAt === 'string' ? entry.createdAt : timestamp),
+          updatedAt: timestamp, governance };
       });
       const saved = await persist(projectPath, { ...document, entries: next });
       return { after: { entries: saved.entries.map(publicEntry), stamp: stampFor(projectPath, saved), refs: {} } };
     });
   }
-
-  // 兼容 powercontext 的 resolveScope：JSON 后端没有远端 Scope，只回一份本地关联信息。
   async function resolveScope(owner) {
     const projectPath = owner?.projectPath;
     if (!projectPath) throw failure('JSON_FILE_NO_PROJECT', '缺少项目路径');
-    const binding = bindingOf(projectPath);
-    return { scopeId: binding.identity, binding };
+    const binding = bindingOf(projectPath); return { scopeId: binding.identity, binding };
   }
-
   async function health({ force = false } = {}) {
     const cached = healthCache.get('local');
     if (!force && cached && now() - cached.at < 5000) return { ok: cached.ok, code: cached.code };
-    const ok = available;
-    const code = ok ? null : 'JSON_FILE_UNAVAILABLE';
-    healthCache.set('local', { ok, code, at: now() });
-    return { ok, code };
+    const ok = available; const code = ok ? null : 'JSON_FILE_UNAVAILABLE';
+    healthCache.set('local', { ok, code, at: now() }); return { ok, code };
   }
-
-  return { read, append, mutate, replace, resolveScope, health, filePath: joinPath, available };
+  return { read, append, mutate, revoke, deprecate, restore, reviewBatch, getReviewBatch, replace, resolveScope, health, filePath: joinPath, available };
 }
 
 module.exports = { createJsonFileBackend, pathKey, memoryPath, SCHEMA_VERSION };

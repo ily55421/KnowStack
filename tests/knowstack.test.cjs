@@ -8,7 +8,7 @@ const path = require('node:path');
 const nativeModule = import(pathToFileURL(path.join(__dirname, '../renderer/native-memory.mjs')).href);
 const clone = x => JSON.parse(JSON.stringify(x));
 const tick = () => new Promise(resolve => setImmediate(resolve));
-const lesson = { title: '缓存结构升级', content: '缓存结构升级后，必须清理旧缓存再运行。' };
+const lesson = { title: '缓存结构升级', content: '缓存结构升级后，必须清理旧缓存再运行。', evidence: '用户允许保存长期项目事实' };
 const old = { id: 'manual-old', title: '保留原有约定', content: '原有手写记忆必须完整保留。' };
 
 async function rig(t, options = {}) {
@@ -21,6 +21,9 @@ async function rig(t, options = {}) {
   let clock = Date.now();
   const service = createService({
     getSession: options.nativeSession ? undefined : async ({sessionId}) => ({sessionId,projectPath:sessions[sessionId],source:'created'}),
+    getLlmContext: options.getLlmContext ?? (async operation => ({
+      sessionId: operation.sessionId, messages: [{ role: 'user', content: options.userMessage ?? '用户允许保存长期项目事实。另一条新的记忆。另一规则 不能在结果不确定时继续写。上次写入未确认前不能继续写入新的项目事实。并发候选必须重新比较。禁止补写 上次写入未确认前不能继续写入新的项目事实。缓存结构升级后，必须清理旧缓存再运行。' }],
+    })),
     getSettings: async () => clone(config), setSettings: async partial => Object.assign(config, partial),
     now: () => clock, rpcTimeout: options.rpcTimeout ?? 1000, powerContext: options.powerContext ?? null,
     ...(options.routeCheckMs ? { routeCheckMs: options.routeCheckMs } : {}),
@@ -62,23 +65,25 @@ async function rig(t, options = {}) {
     if (error) throw error; return value;
   }
   const read = (sid='a',turn='turn1') => pump(service.read({},ctx(sid,turn)));
-  const remember = (basis,items=[lesson],sid='a',turn='turn1') => pump(service.remember({readToken:basis.readToken,items},ctx(sid,turn)));
+  const remember = (basis,items=[lesson],sid='a',turn='turn1') => pump(service.remember({readToken:basis.readToken,items:items.map(item=>({...item,evidence:item.evidence??'用户允许保存长期项目事实'}))},ctx(sid,turn)));
   return {service,bridge,native,sessions,groups,stores,calls,config,lease,ctx,pump,read,remember,
     review:(batch,action='approve',sid='a')=>pump(service.renderer('review',{lease,batchId:batch.batchId,sessionId:sid,action})),
     advance:ms=>{clock+=ms;}, writes:()=>calls.filter(c=>c.key.endsWith('Save'))};
 }
 
-test('0.9.20 manifest declares search alongside the JSON-file memory tools',()=>{
-  assert.equal(manifest.version,'0.9.20'); assert.equal(manifest.main,'main.js');
-  assert.deepEqual(manifest.contributes.agentTools.map(t=>t.name),['read_memory','search_memory','remember','report_outdated_memory','update_memory','delete_memory']);
+test('当前版本声明会话证据核验与独立撤回工具',()=>{
+  assert.equal(manifest.version,'0.9.25'); assert.equal(manifest.main,'main.js');
+  assert.deepEqual(manifest.contributes.agentTools.map(t=>t.name),['read_memory','search_memory','remember','report_outdated_memory','deprecate_memory','revoke_memory']);
+  const replacement = manifest.contributes.agentTools.find(tool=>tool.name==='deprecate_memory').schema.properties.replacement.properties;
+  assert.equal(replacement.title.maxLength,24);assert.equal(replacement.content.maxLength,300);
   assert.ok(manifest.permissions.includes('ui.view'));assert.equal(manifest.contributes.views[0].entry,'renderer/memory-view.html');
   // File permissions stay scoped to exactly two workspace files: the diagnostic log and the
   // per-project JSON memory file. Never the whole tree, and never the host's own data directory.
-  assert.deepEqual([...manifest.permissions].sort(),['agent.extension','agent.tool.register','fs.read','fs.write','renderer.extension','ui.view']);
+  assert.deepEqual([...manifest.permissions].sort(),['agent.extension','agent.tool.register','fs.read','fs.write','renderer.extension','session.read','ui.view']);
   assert.equal(manifest.fs.read.root,'workspace');
   assert.deepEqual(manifest.fs.read.scope,['.knowstack/timings.jsonl','.knowstack/memory.json']);
   assert.deepEqual(manifest.fs.write.scope,['.knowstack/timings.jsonl','.knowstack/memory.json']);
-  // 后端已收敛为项目内 JSON 文件：不得再声明网络、旧身份文件或原生调度设置。
+  // 项目权威文件仍限定为两项；session.read 仅供受信 Agent 工具逐字核验来源。
   assert.equal(manifest.net,undefined);
   assert.ok(!manifest.permissions.some(p=>/^net\./.test(p)));
   assert.equal(manifest.contributes.settings.find(x=>x.key==='storageBackend').default,'json-file');
@@ -88,7 +93,8 @@ test('0.9.20 manifest declares search alongside the JSON-file memory tools',()=>
   assert.equal(manifest.contributes.settings.some(x=>x.key==='projectModes'),false);
   assert.ok(manifest.rendererCallMethods.includes('projects'));
   assert.ok(manifest.rendererCallMethods.includes('stats'),'timing diagnostics channel not declared');
-  assert.ok(!manifest.permissions.some(p => /^session\./.test(p)));
+  assert.ok(manifest.permissions.includes('session.read'));
+  assert.equal(manifest.contributes.settings.find(x=>x.key==='projectDeprecateModes').default,'{}');
 });
 test('search returns a ranked subset backed by a complete same-turn snapshot',async t=>{
   const hiddenDuplicate={id:'hidden-duplicate',title:'隐藏的构建约定',content:'构建流程使用 npm run build。'};
@@ -104,7 +110,7 @@ test('search returns a ranked subset backed by a complete same-turn snapshot',as
   assert.equal(duplicate.status,'skipped','dedupe must inspect the complete basis, not only returned search hits');
   assert.equal(r.writes().length,0);
   const edited=await r.pump(r.service.update({readToken:result.readToken,items:[{
-    memoryId:unrelated.id,title:unrelated.title,content:'周五下午暂停发布。',evidence:'测试中的用户证据',
+    memoryId:unrelated.id,title:unrelated.title,content:'周五下午暂停发布。',evidence:'周五下午暂停发布。',
   }]},r.ctx()));
   assert.equal(edited.status,'updated','ID validation must use the complete snapshot, not the returned subset');
   assert.equal(r.stores.get('ga').length,3,'editing one ID must preserve every unreturned entry');
@@ -147,12 +153,12 @@ test('automatic mode appends and verifies, preserving old cards without deletion
   assert.deepEqual(r.stores.get('ga')[0],old);assert.deepEqual(result.saved[0],r.stores.get('ga')[1]);
 });
 test('same content under a different title is skipped without a card or write',async t=>{
-  const r=await rig(t,{entries:[{id:'existing',...lesson}]});
+  const r=await rig(t,{entries:[{id:'existing',title:lesson.title,content:lesson.content}]});
   const result=await r.remember(await r.read(),[{...lesson,title:'另一标题'}]);
   assert.equal(result.status,'skipped');assert.equal(result.batchId,undefined);assert.equal(r.writes().length,0);
 });
 test('same-title correction does not rewrite or create another conflicting card',async t=>{
-  const r=await rig(t,{entries:[{id:'existing',...lesson}]});
+  const r=await rig(t,{entries:[{id:'existing',title:lesson.title,content:lesson.content}]});
   const result=await r.remember(await r.read(),[{...lesson,content:'不同的结论需要明确更新权限。'}]);
   assert.equal(result.skipped[0].reason,'existing_topic');assert.equal(r.writes().length,0);
 });
@@ -441,7 +447,7 @@ test('old reminders detect changed or removed entries and never target replaceme
   }
 });
 test('unrelated new memories do not invalidate the exact unchanged reminder target',async t=>{
-  const r=await rig(t);const result=await reportOld(r,await r.read());r.stores.get('ga').push({id:'other',...lesson});
+  const r=await rig(t);const result=await reportOld(r,await r.read());r.stores.get('ga').push({id:'other',title:lesson.title,content:lesson.content});
   assert.deepEqual((await inspectOld(r,result,'open')).target.memory,old);assert.equal(r.writes().length,0);
 });
 test('unloaded/recreated service has no actionable old reminder and loading never writes',async t=>{
@@ -582,7 +588,7 @@ test('append capacity is checked after deduplication and before any native save'
     assert.equal(result.errorCode,'MEMORY_CAPACITY_EXCEEDED'); assert.equal(result.status,'failed');
     assert.equal(r.writes().length,0); assert.equal((await r.read()).entries.length,count);
   }
-  const full = await rig(t,{entries:[{id:'existing',...lesson},...entries(1999)]});
+  const full = await rig(t,{entries:[{id:'existing',title:lesson.title,content:lesson.content},...entries(1999)]});
   assert.equal((await full.remember(await full.read())).status,'skipped'); assert.equal(full.writes().length,0);
   const room = await rig(t,{entries:entries(1999)});
   assert.equal((await room.remember(await room.read())).status,'saved'); assert.equal(room.stores.get('ga').length,2000);
@@ -666,9 +672,7 @@ test('missing review receipts return explicit expiry only for read-only lookup',
   assert.equal(r.writes().length,0);
 });
 
-test('Agent updates preserve unchanged legacy fields while rejecting new invalid values',async t=>{
-  const schema=manifest.contributes.agentTools.find(tool=>tool.name==='update_memory').schema.properties.items.items.properties;
-  assert.equal(schema.title.maxLength,undefined);assert.equal(schema.content.maxLength,undefined);
+test('旧原生服务仍保留未变化的历史字段，只校验变更值',async t=>{
   for(const [legacy,patch] of [
     [{...old,title:'字'.repeat(25)},{content:'只修正正文'}],
     [{...old,title:'旧\n标题'},{content:'只修正正文'}],

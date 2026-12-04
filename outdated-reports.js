@@ -25,8 +25,8 @@ function createOutdatedReports({ session, readNative, getBasis, now = Date.now }
   let stopped = false;
   const view = record => copy({ status: record.status, reportId: record.id, sessionId: record.owner.sessionId,
     items: record.items, errorCode: record.errorCode, saved: [],
-    finalReminder: `⚠️ 知栈：${record.items.length} 条疑似过时记忆待检查，是否删除由你决定。\n${record.items.map(item => `- ${JSON.stringify(item.title || '未命名记忆')}`).join('\n')}\n<!-- knowstack-outdated:${record.id} -->`,
-    notice: 'Reminder only. Project memory has not been modified; deletion is a manual user action. Append finalReminder verbatim at the end of the final answer (not in a code fence) so the user sees the reminder outside tool logs.' });
+    finalReminder: `⚠️ 知栈：${record.items.length} 条疑似过时记忆待检查，请核对后决定如何处理。\n${record.items.map(item => `- ${JSON.stringify(item.title || '未命名记忆')}`).join('\n')}\n<!-- knowstack-outdated:${record.id} -->`,
+    notice: 'Reminder only. Project memory has not been modified. Append finalReminder verbatim at the end of the final answer outside code fences.' });
   const invalidate = (record, errorCode) => {
     record.status = 'expired'; record.errorCode = errorCode;
     for (const item of record.items) if (item.state === 'pending') item.state = 'unavailable';
@@ -39,7 +39,7 @@ function createOutdatedReports({ session, readNative, getBasis, now = Date.now }
     if (!basis || basis.expiresAt <= now() || basis.sessionId !== owner.sessionId || basis.turnId !== owner.turnId ||
         pathKey(basis.projectPath) !== pathKey(owner.projectPath)) throw new Error('Read current configured project memory in this session and turn before reporting');
     const candidates = items.map(item => {
-      const entry = basis.entries.find(e => e.id === item.memoryId);
+      const entry = (basis.recallEntries ?? basis.entries).find(e => e.id === item.memoryId);
       if (!entry) throw new Error('Unknown memory ID in read basis');
       return { memoryId: entry.id, title: entry.title, content: entry.content, reason: item.reason, evidence: item.evidence, state: 'pending' };
     });

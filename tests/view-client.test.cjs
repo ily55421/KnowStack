@@ -7,7 +7,7 @@ async function rig(t){
   const bridge={async invoke(channel,args){calls.push({channel,args});
     if(channel==='memory.context'){if(!active)throw Error('NO_PANEL_PROJECT');return{...active};}
     if(args.sessionId!==active?.sessionId)throw Error('PANEL_CONTEXT_CHANGED');
-    if(channel==='memory.mode'){if(modeError)throw modeError;if(args.action==='set')for(const key of ['autoSave','autoDelete'])if(key in args)config[key]=args[key];return{...config};}
+    if(channel==='memory.mode'){if(modeError)throw modeError;if(args.action==='set')for(const key of ['autoSave','autoDelete','autoDeprecate'])if(key in args)config[key]=args[key];return{...config};}
     if(channel==='memory.editor'){if(args.action==='save'){entries.splice(0,entries.length,...structuredClone(args.entries));return{status:'replaced'};}return{status:'read',entries:structuredClone(entries),readToken:'token'+counter++,project:{key:'group:'+active.sessionId,path:active.projectPath.toLowerCase(),name:active.sessionId,paths:[active.projectPath.toLowerCase()]}};}
     throw Error('unknown');
   }};
@@ -17,7 +17,11 @@ async function rig(t){
 test('view settings share backend and refresh both directions without memory writes',async t=>{
   const r=await rig(t);assert.equal(r.client.modes.getState().autoDelete,false);
   await r.client.modes.set('autoDelete',true);assert.equal(r.config.autoDelete,true);assert.equal(r.client.modes.getState().autoSave,true);
+  assert.equal(r.client.modes.getState().autoDeprecate,false);
+  await r.client.modes.set('autoDeprecate',true);
+  assert.deepEqual(r.calls.at(-1),{channel:'memory.mode',args:{action:'set',sessionId:'a',autoDeprecate:true}});
   r.config.autoSave=false;await r.client.refresh();assert.equal(r.client.modes.getState().autoSave,false);
+  assert.equal(r.client.modes.getState().autoDeprecate,true);assert.equal(r.client.modes.getState().autoDelete,true);
   assert.ok(!r.calls.some(c=>c.channel==='memory.editor'));
 });
 test('view read and successive user saves refresh one-use read tokens',async t=>{

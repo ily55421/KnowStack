@@ -8,6 +8,19 @@ export function createServiceMemoryAccess(call) {
     if (result?.status !== 'read') throw fail(result?.errorCode || 'HOST_CALL_FAILED');
     return { ...result, sessionId, stamp: result.readToken };
   };
+  const write = async (basis, payload, expected, options) => {
+    const current = () => options.isCurrent?.() === true;
+    if (!current()) return { status: 'failed', errorCode: 'PANEL_CONTEXT_CHANGED' };
+    try {
+      const result = await call('editor', { ...payload, sessionId: basis.sessionId, readToken: basis.readToken });
+      if (!result?.status) throw fail('INVALID_MEMORY');
+      if (result.status !== expected) return result;
+      const fresh = await read(basis.sessionId);
+      if (!current() || fresh.project.key !== basis.project.key || fresh.project.path !== basis.project.path) throw fail('PANEL_CONTEXT_CHANGED');
+      return { status: expected === 'replaced' ? 'saved' : expected, basis: fresh };
+    } catch (error) { return { status: 'unverified', errorCode: error.code === 'PANEL_CONTEXT_CHANGED' ? error.code : 'HOST_CALL_FAILED' }; }
+  };
+  const contextChanged = () => ({ status: 'failed', errorCode: 'PANEL_CONTEXT_CHANGED' });
   return {
     async current(selection) {
       const basis = await read(selection?.sessionId);
@@ -19,13 +32,13 @@ export function createServiceMemoryAccess(call) {
       if (!basis || basis.project.key !== project.key) throw fail('PANEL_CONTEXT_CHANGED');
       return basis;
     },
-    async save(basis, entries, options = {}) {
-      if (!options.isCurrent?.()) return { status: 'failed', errorCode: 'PANEL_CONTEXT_CHANGED' };
-      try {
-        const result = await call('editor', { action: 'save', sessionId: basis.sessionId, readToken: basis.readToken, entries });
-        if (result?.status !== 'replaced') return result;
-        return { status: 'saved', basis: await read(basis.sessionId) };
-      } catch { return { status: 'unverified', errorCode: 'HOST_CALL_FAILED' }; }
+    save(basis, entries, options = {}) {
+      return write(basis, { action: 'save', entries, deletedIds: options.deletedIds ?? [] }, 'replaced', options);
+    },
+    govern(basis, action, memoryId, options = {}) {
+      if (!['deprecate', 'restore'].includes(action)) return Promise.resolve({ status: 'failed', errorCode: 'MEMORY_STATUS_INVALID' });
+      if (options.selection && basis.sessionId !== options.selection.sessionId) return Promise.resolve(contextChanged());
+      return write(basis, { action, memoryId }, action === 'deprecate' ? 'deprecated' : 'restored', options);
     },
   };
 }

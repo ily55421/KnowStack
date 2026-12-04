@@ -49,13 +49,14 @@ async function onLoad() {
   };
   service = createService({
     getSession,
+    getLlmContext: () => pi.session.getLlmContext(),
     getSettings,
     setSettings,
     jsonFile,
     forceBackend: 'json-file',
     log,
   });
-  const handlers = { read_memory: service.read, search_memory: service.search, remember: service.remember, report_outdated_memory: service.reportOutdated, update_memory: service.update, delete_memory: service.delete };
+  const handlers = { read_memory: service.read, search_memory: service.search, remember: service.remember, report_outdated_memory: service.reportOutdated, deprecate_memory: service.deprecate, revoke_memory: service.revoke };
   for (const definition of manifest.contributes.agentTools) {
     const execute = handlers[definition.name];
     if (typeof execute !== 'function') throw new Error('Unknown KnowStack tool');
@@ -69,6 +70,10 @@ async function onRendererCall(method, args) {
     const active = await pi.session.getActive();
     if (!active?.sessionId) throw new Error('NO_PANEL_PROJECT');
     return service.renderer('sync', { ...args, sessionId: active.sessionId });
+  }
+  if (method === 'review') {
+    const active = await pi.session.getActive();
+    if (!active?.sessionId || active.sessionId !== args?.sessionId) throw new Error('PANEL_CONTEXT_CHANGED');
   }
   return service.renderer(method, args);
 }

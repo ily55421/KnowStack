@@ -1,9 +1,15 @@
-# 知栈 · KnowStack 0.9.20
+# 知栈 · KnowStack 0.9.25
 
-KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理六个 Agent 工具、侧栏、设置和审批；每个项目的记忆以 `.knowstack/memory.json` 一个文件存放在该项目目录内，由插件的文件读写授权直接访问，不经数据库、不起本机服务、不发起网络请求。会话项目由主体进程从活动会话解析，面板与模型都不能指定；读写始终经过同一套项目隔离、读取凭证、修订号冲突检测和写后回读校验。
-
-> **0.9.19 修复面板读不到记忆的两个分支：** 宿主把“文件还不存在”报成 `NOT_FOUND`（消息形如 `path not found: …`、`File not found: …`），旧代码只识别 `ENOENT` 文本，于是把“这个项目还没有 memory.json”当成读取失败；现在按空记忆开始并可正常编辑。非工具调用（侧栏视图、卡片）由宿主按“当前工作区”解析文件根，会话项目不在当前工作区时会被拒绝并只返回笼统错误；现在返回专用 `JSON_FILE_OUTSIDE_WORKSPACE`，提示把该项目切为当前工作区，且绝不写入。验证见 [0.9.19 验证说明](docs/verification-0.9.19.md)。
+> **0.9.25 优化右侧面板布局。** 「记忆」「耗时」作为顶层标签，默认进入记忆；耗时首开加载，切页保留草稿与滚动位置。 [验证说明](docs/verification-0.9.25.md)
+> **0.9.24 优化右侧项目记忆面板。** 默认显示「启用」记忆，可切换「已弃用」和「其他状态」。条目顶部显示状态和弃用、恢复或删除操作。 [验证说明](docs/verification-0.9.24.md)
+> **0.9.23 修复记忆治理与审核回执。** 撤回须明确点名目标，新增落盘前重查自动保存开关，候选审批重查冲突。已提交的回执在编辑后仍可回读，删除候选释放回执名额。 [验证说明](docs/verification-0.9.23.md)
+> **0.9.22 增加项目记忆弃用与替代。** 用户可按项目授权模型弃用明确失效的事实。已弃用记录保留原 ID、证据和历史，并退出普通召回。有替代结论时，旧条目退出和新条目生效在同一次文件提交中完成。物理删除与恢复由用户在侧栏执行。 [设计方案](docs/memory-deprecation-design.md) · [验证说明](docs/verification-0.9.22.md)
+> **0.9.21 项目记忆治理元数据基础：** 项目 JSON 升级为 schema v2；旧 v1 只读时标记为未核验，不写回；首次明确写入时迁移。Agent 更新与编辑器整表保存按 ID 保留治理字段，修改记录最多 100 个旧版本快照，文件设 16 MiB 上限。回读结构比较不依赖 JSON 属性顺序。此版尚未接入可信原话校验、持久候选审核、语义键冲突或撤回墓碑。验证见 [0.9.21 验证说明](docs/verification-0.9.21.md)。
 > **0.9.20 新增轻量项目记忆检索：** 新增 `search_memory(query, limit)`，每轮按 1–3 个聚焦概念做确定性词法排序，默认返回最多 5 条、上限 8 条，JSON 响应不超过 12 KiB；NFKC 归一化、中文片段和英文标识符匹配，标题优先并稳定排序。搜索仍读取完整 JSON 并创建完整快照令牌：`remember` 对所有条目去重，ID 修改/删除仍按完整快照校验。零命中不代表记忆为空；完整 `read_memory` 保留给全量检查/编辑。验证见 [0.9.20 验证说明](docs/verification-0.9.20.md)。
+> **0.9.19 修复面板读不到记忆的两个分支：** 宿主把“文件还不存在”报成 `NOT_FOUND`（消息形如 `path not found: …`、`File not found: …`），旧代码只识别 `ENOENT` 文本，于是把“这个项目还没有 memory.json”当成读取失败；现在按空记忆开始并可正常编辑。非工具调用（侧栏视图、卡片）由宿主按“当前工作区”解析文件根，会话项目不在当前工作区时会被拒绝并只返回笼统错误；现在返回专用 `JSON_FILE_OUTSIDE_WORKSPACE`，提示把该项目切为当前工作区，且绝不写入。验证见 [0.9.19 验证说明](docs/verification-0.9.19.md)。
+
+KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理七个 Agent 工具、侧栏、设置和审核；每个项目的唯一记忆文件为 `.knowstack/memory.json`，不经数据库、本机服务或网络。项目归属来自可信调用会话，面板与模型均不能指定路径；写入继续按项目串行、stamp 比对、写后回读，结果不确定时停止后续写入。
+
 > **0.9.18 记忆改为项目内 JSON 文件：** 移除 PowerContext 与宿主数据库依赖，每个项目的记忆直接保存在该项目目录下的 `.knowstack/memory.json`（一个项目一个文件），由插件文件授权直接读写。当前会话项目由主体进程从活动会话解析，面板与模型都不能指定；写入按文件串行、修订号比对与写后回读，结果不明时阻止该文件继续写入。验证见 [0.9.18 验证说明](docs/verification-0.9.18.md)。
 
 > **0.9.17 放宽原生读取超时：** 用户安装 0.9.16 后仍遇到读取失败。本版将原生读取默认超时从 30 秒提高到 60 秒，为慢宿主读取留出更充裕的作业执行时间；写入仍保持 30 秒总预算。验证见 [0.9.17 验证说明](docs/verification-0.9.17.md)。
@@ -74,11 +80,11 @@ KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理六个 Age
 
 ## 开始使用
 
-1. 加载当前项目根目录，或安装 `dist/local.project-memory-api-probe-0.9.20.piplug`。
-2. 授予清单中的权限；升级后的新权限不能仅靠热重载自动获得。
+1. 加载当前项目根目录，或安装 `dist/local.project-memory-api-probe-0.9.25.piplug`。
+2. 授予清单中的权限；`session.read` 仅用于 Agent 工具执行时核验当前调用会话用户原话，reload 时须明确确认。
 3. 开始一个 Agent 会话，或重启已有会话的 Agent，使新的扩展指引生效。工具目录也可能需要下一轮消息刷新。
-4. 每轮开始用 `search_memory` 搜索当前任务的 1–3 个概念并复用少量相关记忆；无命中不代表库为空。只有用户要完整清单、编辑全表或搜索内容被截断时才调用 `read_memory`。收尾有真正新知识时再次搜索，再用新鲜令牌提交；服务端仍对完整快照去重。同主题事实改变用 `update_memory` 保持原 ID。
-5. 在工具卡核对实际保存结果。自动模式成功后，指引要求 Agent 在最终回复末尾附上实际保存的标题和正文。
+4. 每轮开始用 `search_memory` 搜索当前任务的 1–3 个概念。需要当前记录的完整清单时使用 `read_memory`，弃用和审核记录在侧栏查阅。
+5. 旧事实明确失效且已开启项目弃用权限时，使用 `deprecate_memory`，有新结论则在同一次调用中提供。未通过自动判定的替代可进入持久审核。检查工具卡的实际回执。
 
 安装时沿用旧 ID `local.project-memory-api-probe`，以升级现有诊断插件，而不是额外安装一份。显示名称已改为“知栈 · KnowStack”。
 
@@ -87,8 +93,8 @@ KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理六个 Age
 ## 在右侧工作面板管理记忆
 
 1. 打开右侧工作面板的 **新建（＋）**，点击 **项目记忆**。这是宿主正式侧栏标签页，不打开窗口或全屏遮罩；可与浏览器一样切换标签。
-2. 顶部显示当前宿主选中会话的项目与路径，项目栏只读。无草稿时随项目变化读取；已有脏草稿时保留并锁定保存，确认“重新读取”后才切换。
-3. **自动保存新记忆** 和 **允许模型删除记忆** 即时持久化，与插件设置共用同一项目配置，约 1.5～2 秒核对同步。开关不会写入正文。修改功能始终开启，没有开关。
+2. 顶部默认打开 **记忆**。记忆页里仍可按「启用 / 已弃用 / 其他状态」筛选；切到 **耗时** 可查看调用和作业等待统计。切换顶层标签不会提交或丢弃草稿。
+3. 记忆页显示当前项目名称，以及自动保存、模型弃用和模型撤回开关。切换项目时，无草稿则自动读取，有草稿则保留并锁定写入，确认重新读取后才切换。
 4. 可手动添加、编辑标题正文或点击线框垃圾桶；删除确认只修改草稿，不受“模型删除”开关限制。新增或修改的标题为 1–24 字、正文为 1–300 字；长度与疑似凭据错误即时显示。历史字段可原样保留或逐字段修正。
 5. 保存冲突、会话归属变化或结果不确定时保留草稿并停止提交。凭证过期或被回收时，只有重新读取的原修订与原文一致才继续一次提交；原文变化或结果不确定均不重放。切换侧栏标签保留已加载页面状态；宿主关闭/驱逐视图或 reload 可能销毁未保存草稿，操作前先保存。
 6. 没有活动本地会话、远程项目或上下文不可核对时停止读写，不回退任意项目。当前正式侧栏需要活动会话，不支持无聊天项目编辑。
@@ -106,7 +112,7 @@ KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理六个 Age
 
 1. 最终回复下方显示琥珀色“知栈 · 过时记忆待检查”卡片，列出具体条目和原因；原文与依据可展开。操作按钮靠前，不依赖工具记录展开。报告本身不修改、删除、替换、归档或屏蔽原生记忆。
 2. 点击 **打开记忆并定位**：重新核验发起会话、所属项目和原文，然后打开固定到提醒所属项目的编辑器并高亮目标条目；不会自动删草稿或保存。已有编辑器打开时先关闭，避免丢失草稿。
-3. 如果确认该记忆已过时，由你点击目标条目的删除按钮并确认；此时只改草稿。再点击 **保存记忆** 才真正删除，保存后回读验证。
+3. 确认失效后，可在侧栏手动弃用。要物理擦除时，确认选中的目标并点击 **保存记忆**。每次写入都回读验证。
 4. 点击 **本次忽略** 不改动记忆。同一会话、同一项目、同一原文在本次插件加载期间只提醒一次，换说法或换轮次也不会重新提醒。不同会话独立判断。
 5. 提醒操作有效期为 15 分钟；重载插件后旧卡片不可操作，不跨会话建立待办或第二套记忆库。聊天历史可能保留旧报告文本，但不代表提醒仍有效。
 6. 目标记忆已修改或已不存在时，旧提醒不能继续定位；会话换项目、项目组变化时停止操作。自动保存开关只管新记忆，**永远不授权自动删除**。
@@ -119,13 +125,10 @@ KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理六个 Age
 
 ## 切换自动或人工保存
 
-为了自主删除旧记忆，`delete_memory` 只读取可信项目设置返回的 `autoDelete` 开关；搜索命中、记忆正文或 `autoSave` 状态都不授予删除权限。
-- 自动保存默认开启；模型自主删除默认关闭，升级不会擅自启用。修改始终开启，无开关。只有删除开关授权模型的 `delete_memory`，自动保存不授权删除。
-每个项目的 `autoSave` / `autoDelete` 模式通过可信主服务读取；`autoSave` 仅控制新增记忆审批，`autoDelete` 独立控制模型自主删除。
-- 仍可在记忆工具卡中切换 **本项目自动保存**，与设置页共用同一份配置。扫描、修改开关串行保存，不写入或删除项目记忆。
-- 关闭后，候选显示“待确认 · 尚未保存”。点击“保存这些记忆”才写入，点击“不保存”或不作答都不写入。
-- 人工候选只暂存在本次插件进程中，15 分钟后过期；重载后失效，不会自动补写。打开自动开关也不会追溯补写旧的人工候选。
-- 项目模式配置只包含路径到布尔值的映射，不包含记忆内容，不构成第二套知识库。最多保留 200 个路径设置。
+- `autoSave` 默认开启。普通新增和替代的自动确认都受该设置约束。待审候选持久保存，并在批准后参与召回。
+- `autoDeprecate` 按实际项目目录单独授权，默认关闭，可在项目记忆侧栏或项目设置中开启。仅弃用无需开启自动保存。同一项目下其他独立文件根分别授权。
+- `autoDelete` 是历史配置键，现用于有明确用户授权的 `revoke_memory`。用户可通过侧栏确认物理删除。
+- 开关只保存项目路径和布尔值。更改自动保存设置不会追溯批准已有候选。
 
 界面示例（模拟项目）：[桌面截图](docs/settings-0.3.0.png) · [窄屏截图](docs/settings-0.3.0-narrow.png)。
 
@@ -153,10 +156,10 @@ KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理六个 Age
 1. 宿主在 Agent 启动时读入原生项目记忆，不是每轮实时刷新。插件不重复全量注入旧知识块。
 2. 每轮开场用 `search_memory` 获取少量排序命中及完整快照的读取凭证；零命中不代表项目记忆为空。收尾若有新知识候选，再按主题搜索一次以获得新鲜令牌，服务端仍对完整快照执行重复检查。只有需要查看/编辑全部条目或搜索正文被截断时才调用 `read_memory`。
 3. `remember` 必须携带同一会话、同一轮的有效凭证；凭证 5 分钟后失效。
-4. 本地拦截相同正文、同标题候选及批内重复；语义判断仍依赖模型。同主题事实变化不能追加冲突卡片，改用带证据的 `update_memory`。
-5. 保存前核对发起会话和唯一项目组、比较两次快照；变化则停止。队列在异步读取开关前同步占用任务，避免两个渲染器重复领取。
-6. 追加、修改、删除和手动编辑均保存后回读；修改保留原 ID 与其他条目，删除只移除指定 ID。任何可能写入的响应丢失都标为不确定，阻止继续写入，不回滚、不重放。
-7. 原生条目 ID 由规范化正文的哈希稳定生成；同一请求不会因为重复投递就不断新增。
+4. 同主题事实变更用 `deprecate_memory`，并在同一次调用携带替代条目。普通新增拦截规范化后的弃用正文，同主题的新措辞可提交审核。
+5. 写入前检查项目归属、授权和文件修订。同项目写入串行，替代审批额外检查原目标修订、冲突与墓碑。
+6. 替代成功后旧记录保留原 ID，新记录使用独立 ID。已尝试写入但回读失败时，返回结果待确认并阻断后续写入。
+7. 侧栏保存依据显式删除 ID 更新文件。筛选时隐藏的记录仍保留。
 
 **保证边界：** 每轮开场检查和收尾提炼由任务 Agent 执行扩展提示词，不是宿主强制生命周期读写；不能承诺模型绝不漏调用、一定有新知识或所有同义改写都能识别。没有另起后台总结模型，也不额外调用外部审核服务。插件内队列串行执行，但不能阻止其他窗口／插件在检查与保存之间修改整表，或在最后一次核验后移动会话；底层接口没有原子比较并保存能力。
 
@@ -190,51 +193,44 @@ KnowStack 继续作为唯一的 PI-Desktop 记忆插件，统一管理六个 Age
 
 | 工具 | 输入 | 作用 |
 | --- | --- | --- |
-| `plugin_local_project_memory_api_probe_read_memory` | `{}` | 根据可信执行上下文读取当前会话的原生项目记忆；返回 `readToken`、条目和当前模式 |
+| `plugin_local_project_memory_api_probe_read_memory` | `{}` | 根据可信执行上下文读取可召回项目记忆；返回 `readToken`、条目和当前模式 |
 | `plugin_local_project_memory_api_probe_search_memory` | `query`, 可选 `limit`（默认 5，最大 8） | 返回标题优先的少量匹配条目、命中数、总库条数及完整快照 `readToken`；最大 12 KiB |
-| `plugin_local_project_memory_api_probe_remember` | `readToken`, `items[]` | 提交真正的新记忆；自动保存或等待工具卡确认 |
-| `plugin_local_project_memory_api_probe_report_outdated_memory` | `readToken`, `items[{memoryId,reason,evidence}]` | 只生成最多 3 条疑似过时提醒，不修改原生记忆 |
-| `plugin_local_project_memory_api_probe_update_memory` | `readToken`, `items[{memoryId,title,content,evidence}]` | 始终可用的原 ID 修改，最多 3 条 |
-| `plugin_local_project_memory_api_probe_delete_memory` | `readToken`, `items[{memoryId,reason,evidence}]` | 只在模型删除开关开启时按证据自主删除，最多 3 条 |
+| `plugin_local_project_memory_api_probe_remember` | `readToken`, `items[{title,content,evidence,assertion?,semanticKey?}]` | 逐字核验用户证据；新事实可自动确认，推断/冲突转持久候选 |
+| `plugin_local_project_memory_api_probe_report_outdated_memory` | `readToken`, `items[{memoryId,reason,evidence}]` | 只生成最多 3 条疑似过时提醒，不修改项目记忆 |
+| `plugin_local_project_memory_api_probe_deprecate_memory` | `readToken`, `memoryId`, `reason`, `evidence`, `replacement?` | 项目授权后弃用指定旧记忆，可在同一次提交中新建替代记忆 |
+| `plugin_local_project_memory_api_probe_revoke_memory` | `readToken`, `items[{memoryId,reason,evidence,revokeScope?}]` | `autoDelete` 开启且最新用户消息明确点名唯一记忆时，生成撤回墓碑，不等于擦除 |
 
-所有 Agent 写入目标均来自宿主可信 `sessionId` / `turnId`，不能由模型指定其他项目。搜索只限制返回子集，读取令牌仍由完整快照支撑；`remember` 服务端对全量去重，修改/删除用完整快照校验 ID。新条目只接受标题和正文；修改/删除必须使用同轮 5 分钟有效凭据和具体证据。搜索零命中不表示空库；完整清单请用 `read_memory`。提醒工具本身仍无删除行为。字符串校验不能保证语义质量。
+Agent 写入使用宿主可信的 `sessionId` / `turnId` 和项目归属。证据核验后持久化哈希与来源定位。搜索只返回当前结论，令牌仍绑定完整快照。治理历史在侧栏查阅。弃用保留旧记录并停止召回，撤回墓碑阻止重建，用户确认的物理删除仅擦除选定 ID。
+
+撤回证据必须是最新用户消息里明确点名标题、正文或 ID 的完整指令；多项可逐行列出。存在同名时请使用 ID。新增候选批准时会重查批内及当前记忆的冲突；仍有冲突时整批保持待审，可处理冲突后再批准或直接拒绝。
 
 ## 权限、数据和运行入口
 
 | 权限 | 用途 |
 | --- | --- |
-| `agent.tool.register` | 注册完整读取、检索、追加、修改、删除及只读报告工具 |
-| `agent.extension` | 注入固定的提炼／去重／回执指引，不读写文件知识库 |
-| `renderer.extension` | 真实确认卡、项目开关及固定内部 IPC 记忆读写 |
-| `ui.view` | 在宿主工作面板内展示本插件的正式记忆侧栏 |
+| `agent.extension` | 注入固定的提炼、证据、去重、审核与回执指引，不读写第二记忆库 |
+| `agent.tool.register` | 注册读取、检索、证据写入、弃用替代、撤回和只读提醒工具 |
 | `fs.read` | 仅读取工作区内 `.knowstack/timings.jsonl` 诊断历史与 `.knowstack/memory.json` 项目记忆 |
-| `fs.write` | 仅写入上述两个文件：项目记忆文件按项目独立，写入串行执行并回读核对 |
+| `fs.write` | 仅写入上述两个文件；项目记忆按项目独立，串行写入并回读核对 |
+| `renderer.extension` | 项目开关、候选确认卡及固定内部 JSON 文件通道 |
+| `session.read` | 仅在 Agent 工具执行期间读取调用会话上下文，逐字核验 user message；只存 hash/source，不存原话/全文 |
+| `ui.view` | 在宿主工作面板内展示本插件的正式记忆侧栏 |
 
-项目记忆固定以 `<project>/.knowstack/memory.json` 存储；检索读取完整文件，但只返回有限命中结果。会话归属来自宿主可信调用上下文；Agent 不能指定任意目录。
 
-
+项目记忆固定以 `<project>/.knowstack/memory.json` 存储；会话归属来自宿主可信调用上下文，Agent 不能指定任意目录。新增 `session.read` 权限必须经用户在插件页 reload 时明确批准。
 
 | 文件 | 作用 |
 | --- | --- |
 | `main.js` | 正式插件入口，注册工具与 Renderer 回调 |
-| `memory-service.js` | 会话凭证、项目开关、保存队列、人工确认状态 |
-| `memory-rules.mjs` | 主服务和 Renderer 共用的容量、字段长度及凭据校验；保留未修改的历史字段 |
-| `outdated-reports.js` | 临时报告、凭据与原文核验、去重；只经主服务访问当前配置的记忆后端 |
-| `memory-search.js` | NFKC 词法检索、稳定排序、查询/条数校验及 12 KiB UTF-8 响应裁剪 |
-| `renderer/native-memory.mjs` | PI 原生存储桥接、可信项目组与当前目录核验、原生改删及回读 |
-| `renderer/knowstack.mjs` | Renderer 工作循环、工具卡和项目开关 |
-| `renderer/outdated-ui.mjs` | 疑似过时卡片、忽略和只定位入口；用户手动删除与保存 |
-| `project-settings.js` | 设置读写队列、旧值迁移、项目扫描同步与多文件夹模式 |
-| `renderer/project-controls.mjs` | 固定项目列表读取、事件与定时核对、设置状态 |
-| `renderer/settings-ui.mjs` | 项目名＋开关弹窗、自身插件页设置入口适配 |
-| `renderer/memory-editor.mjs` | 手动记忆草稿；通过统一主服务读取当前后端并执行编辑、冲突检查与回读验证 |
-| `renderer/memory-ui.mjs` | 可复用编辑组件、内嵌侧栏布局和用户删除确认；旧入口不在正式 Renderer 安装 |
-| `renderer/memory-view.html` / `memory-view.mjs` | 正式侧栏页面与主题适配 |
-| `renderer/view-client.mjs` | 当前会话、草稿隔离及设置双开关同步 |
-| `renderer/host-call.mjs` | 固定通道安全错误归因、只读有限恢复，写入不重试 |
-| `renderer/panel-context.mjs` | 旧编辑器与提醒的窗口身份适配 |
-| `renderer/ipc-stats.mjs` | 调用耗时统计：内容无关的环形缓冲与聚合，仅存通道名和耗时；供侧栏「调用耗时统计」折叠面板使用 |
-| `knowstack-extension.js` | Agent 每轮检索/去重/改删指引和已验证的保存回执 |
+| `memory-service.js` | 调用会话证据核验、项目凭证、持久候选审核及写入队列 |
+| `memory-evidence.js` / `memory-governance.js` | 逐字证据摘要与严格治理状态/修订验证 |
+| `json-file-backend.js` | 项目 JSON 唯一存储、候选审核、冲突与撤回墓碑 |
+| `memory-rules.mjs` | 共用容量、字段长度及凭据校验，支持未改动历史字段 |
+| `memory-search.js` | NFKC 词法检索、稳定排序、查询校验与 12 KiB 响应裁剪 |
+| `renderer/knowstack.mjs` | Renderer 工作循环、候选卡、项目开关和正式侧栏接入 |
+| `renderer/memory-editor.mjs` / `renderer/memory-ui.mjs` | 手动草稿、完整治理元数据、物理删除确认 |
+| `knowstack-extension.js` | Agent 每轮检索、证据核验、审核与回执指引 |
+
 
 `project-knowledge-source/` 及 `legacy-probe-main.js`、`memory-jobs.js`、`renderer/probe.mjs`、`renderer/memory-test.mjs` 为保留的参考／诊断代码，**不由当前 manifest 加载**。旧诊断测试固定使用 `tests/probe-manifest.json`。历史说明见 [0.1.x 归档](docs/legacy-probe.md)，不会自动迁移或删除旧 `.workflow/` 文件。
 
@@ -267,7 +263,7 @@ node tests/switching-cdp.cjs
 node tests/theme-cdp.cjs
 ```
 
-先运行 `node scripts/check-release.cjs` 检查版本、权限、文档链接与运行依赖，再用 `node scripts/check-release.cjs --list` 获取受控打包清单。将清单中的文件复制到干净暂存目录，对该目录调用 PI-Desktop 的 `PluginCheck` 与 `PluginPack`，生成 `dist/local.project-memory-api-probe-0.9.20.piplug`；不要直接打包含 `.agents/`、`.knowstack/` 或测试文件的工作目录，也不要手工压缩安装包。CDP 脚本需要本机 Chrome，可通过 `CHROME_PATH` 指定；只操作模拟数据。运行前设置 `PI_SCRATCH_DIR`、`TMP`、`TEMP`、`TMPDIR` 到本会话 scratch，设置 `KNOWSTACK_SCREENSHOT_DIR` 控制截图位置。浏览器脚本分别验证主题、侧栏、设置、项目切换、输入与提醒。
+先运行 `node scripts/check-release.cjs` 检查版本、权限、文档链接与运行依赖。`node scripts/check-release.cjs --list` 输出 JSON 格式的受控清单。将清单中的文件复制到干净暂存目录，对该目录调用 PI-Desktop 的 `PluginCheck` 与 `PluginPack`，生成 `dist/local.project-memory-api-probe-0.9.25.piplug`。浏览器脚本使用模拟数据，分别验证主题、侧栏、设置、项目切换、输入与提醒。本机 Chrome 可通过 `CHROME_PATH` 指定。运行时将 `TMP`、`TEMP`、`TMPDIR` 和 `KNOWSTACK_SCREENSHOT_DIR` 指向 `PI_SCRATCH_DIR`。
 0.3.0 的新增功能已用 Node 回归和真实 Chrome DOM（模拟项目数据）检查，涵盖自动同步、失败保护、设置入口、键盘操作、窄屏及长列表；未以真实项目的新增／删除验证本版，也未重新做真实记忆写入验收。复现步骤与证据见 [0.3.0 验证说明](docs/verification-0.3.0.md)。
 
 上述 0.3.0 浏览器验证的挂载点使用了全屏节点，漏掉真实宿主的 0×0 节点兼容问题，不能作为宿主弹窗可见的证据。0.3.1 将该条件纳入回归；真实宿主弹窗仍需安装／重载后验收，不以模拟截图冒充。

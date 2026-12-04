@@ -3,7 +3,8 @@ import {bootMemoryView} from '../renderer/memory-view.mjs';
 const frame=document.getElementById('dock');if(!frame.contentDocument?.querySelector('#memory-root'))await new Promise(r=>frame.onload=r);
 const d=frame.contentDocument;
 let active={sessionId:'a',projectPath:'D:/Projects/KnowStack'},writes=0,token=0,offline=false;
-const config={autoSave:true,autoDelete:false};const stores={a:[{id:'repo',title:'项目仓库',content:'项目仓库为 https://example.org/knowstack；项目约束与设计决策在 docs/architecture.md。'},{id:'limit',title:'不可越过的限制',content:'插件不得修改宿主源码或直接访问数据库，只通过插件接口访问原生项目记忆。'},{id:'index',title:'会话索引',content:'会话 abc123 记录侧栏接口选型与保存并发边界，可在原生聊天列表按标题“记忆接口设计”检索。'}],b:[]};
+let copiedStats, clipboardOffline=false;
+const config={autoSave:true,autoDelete:false,autoDeprecate:false};const stores={a:[{id:'repo',title:'项目仓库',content:'项目仓库为 https://example.org/knowstack；项目约束与设计决策在 docs/architecture.md。'},{id:'limit',title:'不可越过的限制',content:'插件不得修改宿主源码或直接访问数据库，只通过插件接口访问项目记忆。'},{id:'index',title:'会话索引',content:'会话 abc123 记录侧栏接口选型与保存并发边界，可在原生聊天列表按标题“记忆接口设计”检索。'}],b:[]};
 const original=structuredClone(stores.a);
 const started=performance.now(),trace=[];const first=new Set();
 const bridge={on(){return()=>{};},async invoke(channel,args){
@@ -12,12 +13,23 @@ const bridge={on(){return()=>{};},async invoke(channel,args){
  if(channel==='app.getAppearance')return{base:new URLSearchParams(location.search).get('theme')||'light',locale:'zh-CN'};
  if(offline)throw Error('offline');
  if(channel==='memory.context'){if(!active)throw Error('NO_PANEL_PROJECT');return{...active};}
- if(channel==='memory.stats')return{timings:[],waits:[{operation:'read',ms:5000,queueMs:5000,runMs:0,status:'failed',errorCode:'BRIDGE_TIMEOUT',phase:'queue_timeout'},{operation:'read',ms:5000,queueMs:0,runMs:5000,status:'failed',errorCode:'BRIDGE_TIMEOUT',phase:'claimed_timeout'}],poll:{calls:3,idle:2,claimed:1,lastClaimAt:1000},readState:{pendingReadJobs:1,lastReadStartedAt:1000,observedAt:1100},jobs:0,blocked:0,log:{enabled:false,path:'.knowstack/timings.jsonl',lines:2,schemaVersion:1,pluginVersion:'0.8.3',instanceId:'12345678-1234-4234-8234-123456789abc',reason:'read_timeout'}};
+ if(channel==='clipboard.writeText'){if(clipboardOffline)throw Error('clipboard denied');copiedStats=args.text;return;}
+ if(channel==='memory.stats')return{timings:[{count:4,totalMs:40,byKey:[{key:'sessionGet',count:4,totalMs:40,maxMs:19,failures:0}]}],waits:[{operation:'read',ms:5000,queueMs:5000,runMs:0,status:'failed',errorCode:'BRIDGE_TIMEOUT',phase:'queue_timeout'},{operation:'read',ms:5000,queueMs:0,runMs:5000,status:'failed',errorCode:'BRIDGE_TIMEOUT',phase:'claimed_timeout'}],poll:{calls:3,idle:2,claimed:1,lastClaimAt:1000},readState:{pendingReadJobs:1,lastReadStartedAt:1000,observedAt:1100},jobs:0,blocked:0,log:{enabled:false,path:'.knowstack/timings.jsonl',lines:2,schemaVersion:1,pluginVersion:'0.8.3',instanceId:'12345678-1234-4234-8234-123456789abc',reason:'read_timeout'}};
  if(args.sessionId!==active.sessionId)throw Error('PANEL_CONTEXT_CHANGED');
- if(channel==='memory.mode'){if(args.action==='set')for(const key of ['autoSave','autoDelete'])if(key in args)config[key]=args[key];return{...config};}
+ if(channel==='memory.mode'){if(args.action==='set')for(const key of ['autoSave','autoDelete','autoDeprecate'])if(key in args)config[key]=args[key];return{...config};}
  if(channel==='memory.editor'){
-  if(args.action==='save'){stores[active.sessionId]=structuredClone(args.entries);writes++;return{status:'replaced'};}
-  return{status:'read',readToken:'t'+token++,entries:structuredClone(stores[active.sessionId]),project:{key:'group:'+active.sessionId,name:active.sessionId==='a'?'知栈':'项目B',path:active.projectPath.toLowerCase(),paths:[active.projectPath.toLowerCase()]}};
+  if(args.action==='save'){
+   const baseline=new Map(stores[active.sessionId].map(entry=>[entry.id,entry]));
+   for(const id of args.deletedIds)baseline.delete(id);
+   for(const item of args.entries)baseline.set(item.id,{...baseline.get(item.id),...item});
+   stores[active.sessionId]=[...baseline.values()];writes++;return{status:'replaced'};
+  }
+  if(['deprecate','restore'].includes(args.action)){
+   const item=stores[active.sessionId].find(entry=>entry.id===args.memoryId);
+   item.governance=args.action==='deprecate'?{status:'deprecated',deprecation:{at:'2026-01-01',reason:'用户手动弃用'}}:{status:'unverified'};
+   writes++;return{status:args.action==='deprecate'?'deprecated':'restored'};
+  }
+  return{status:'read',backend:'json-file',readToken:'t'+token++,entries:structuredClone(stores[active.sessionId]),recallIds:stores[active.sessionId].filter(item=>!item.hiddenByTombstone&&['confirmed','unverified',undefined].includes(item.governance?.status)).map(item=>item.id),project:{key:'group:'+active.sessionId,name:active.sessionId==='a'?'知栈':'项目B',path:active.projectPath.toLowerCase(),paths:[active.projectPath.toLowerCase()]}};
  }throw Error('unknown');
 }};
 const view=await bootMemoryView(bridge,d);const mounted=performance.now()-started;const initialLoading=d.querySelector('.km-empty')?.textContent;const pause=()=>new Promise(r=>setTimeout(r,10));
@@ -33,15 +45,95 @@ window.runBrowserTests=async()=>{const passed=[];const run=async(name,fn)=>{awai
  await run('图标按钮仍可添加和重新读取，脏草稿需确认',async()=>{const count=view.editor.getState().entries.length;q('.km-add').click();check(view.editor.getState().entries.length===count+1&&view.editor.getState().dirty,'add icon failed');q('.km-refresh').click();check(q('[role=alertdialog]'),'refresh bypassed draft confirmation');q('.km-confirm-accept').click();await wait();check(view.editor.getState().entries.length===count&&!view.editor.getState().dirty&&writes===0,'refresh changed native memory');});
  await run('慢主题与慢开关不阻塞界面和正文',async()=>{const appearance=startup.trace.find(x=>x.channel==='app.getAppearance'),context=startup.trace.find(x=>x.channel==='memory.context'),mode=startup.trace.find(x=>x.channel==='memory.mode'),read=startup.trace.find(x=>x.channel==='memory.editor');check(mounted<appearance.end,'appearance gates mounting');check(context.start<appearance.end,'appearance gates context');check(read.start<mode.end&&loaded<mode.end,'mode gates memory');check(initialLoading.includes('正在读取')&&modeDisabledAtRead,'loading or disabled switch guard missing');});
  await run('空列表按内容收紧，状态和保存按钮均保留',async()=>{const before=stores.a;stores.a=[];await view.editor.load();await wait();const editor=q('.knowstack-editor'),footer=q('footer'),body=q('.km-body');layout.empty={height:editor.clientHeight,footer:footer.clientHeight,width:editor.clientWidth};check(editor.clientHeight<650,'empty editor stretched to viewport');check(footer.getBoundingClientRect().top-body.getBoundingClientRect().bottom<=1,'gap before footer');check(footer.clientHeight<145,'oversized footer');check(q('.km-empty').textContent.includes('还没有记忆')&&q('.km-save')&&q('.km-status'),'required controls lost');check(editor.scrollWidth<=frame.clientWidth,'empty layout overflow');stores.a=before;await view.editor.load();await wait();});
- await run('自动保存和删除开关即时持久化，修改没有开关',async()=>{check(d.querySelectorAll('[role=switch]').length===2,'wrong switches');q('[aria-label="允许模型删除记忆"]').click();await pause();check(config.autoDelete,'delete not persisted');check(config.autoSave,'other mode lost');check(writes===0,'toggle wrote memory');});
- await run('设置侧修改反向同步，正文光标节点不重建',async()=>{const field=q('textarea');field.focus();field.setSelectionRange(2,2);config.autoSave=false;config.autoDelete=false;await view.client.refresh();check(q('[aria-label="自动保存新记忆"]').getAttribute('aria-checked')==='false','save not synchronized');check(q('[aria-label="允许模型删除记忆"]').getAttribute('aria-checked')==='false','delete not synchronized');check(q('textarea')===field&&d.activeElement===field,'focus lost');});
+ await run('自动保存、弃用和撤回开关彼此独立',async()=>{check(d.querySelectorAll('[role=switch]').length===3,'wrong switches');q('[aria-label="允许模型弃用记忆"]').click();await pause();check(config.autoDeprecate,'deprecation not persisted');check(config.autoSave&&!config.autoDelete,'other mode lost');check(writes===0,'toggle wrote memory');});
+ await run('设置侧修改反向同步，正文光标节点保持',async()=>{const field=q('textarea');field.focus();field.setSelectionRange(2,2);config.autoSave=false;config.autoDeprecate=false;await view.client.refresh();check(q('[aria-label="自动保存新记忆"]').getAttribute('aria-checked')==='false','save not synchronized');check(q('[aria-label="允许模型弃用记忆"]').getAttribute('aria-checked')==='false','deprecation not synchronized');check(q('textarea')===field&&d.activeElement===field,'focus lost');});
  await run('原厂线框垃圾桶有标签，删除只进草稿',async()=>{const trash=q('.km-delete');check(trash.querySelector('svg')&&trash.getAttribute('aria-label'),'missing accessible trash');trash.click();check(q('[role=alertdialog]'),'missing confirmation');q('.km-confirm-cancel').click();check(view.editor.getState().entries.length===3&&writes===0,'cancel changed memory');});
  await run('修改保留原ID，手动保存后回读',async()=>{change('textarea','项目仓库改为 https://example.org/new；约束仍以 docs/architecture.md 为准。');q('.km-save').click();await wait();check(stores.a[0].id==='repo'&&writes===1,'update not saved');check(q('.km-status').textContent.includes('回读验证成功'),'no receipt');});
  await run('删除开关关闭不限制用户手动删除',async()=>{q('.km-delete').click();q('.km-confirm-accept').click();check(stores.a.length===3,'draft wrote');q('.km-save').click();await wait();check(stores.a.length===2&&writes===2,'manual delete refused');});
+ await run('弃用和恢复确认后才写入，条目与标签计数随回读更新',async()=>{
+  const id=stores.a[0].id, row=()=>q(`[data-id="${id}"]`), before=writes;
+  const tab=key=>q(`.km-filter-${key}`), total=key=>tab(key).querySelector('.km-filter-count').textContent;
+  check(tab('active').getAttribute('aria-selected')==='true'&&total('active')==='2'&&total('deprecated')==='0','wrong default filter');
+  check(row().querySelector('.km-state').textContent==='启用'&&row().querySelector('.km-item-actions .km-govern').textContent==='弃用','missing status or command');
+  row().querySelector('.km-govern').click();check(writes===before,'deprecation wrote before confirmation');
+  q('.km-confirm-cancel').click();check(row()&&writes===before,'cancel deprecation changed memory');
+  row().querySelector('.km-govern').click();q('.km-confirm-accept').click();await wait();
+  check(!row()&&total('active')==='1'&&total('deprecated')==='1','deprecated row still active');
+  tab('deprecated').click();check(row().querySelector('textarea').readOnly&&q('.km-add').hidden,'deprecated list admits editing or adding');
+  check(row().querySelector('.km-state').textContent==='已弃用'&&row().querySelector('.km-details').textContent.includes('手动弃用'),'missing status or reason');
+  const restore=row().querySelector('.km-item-actions .km-govern');check(restore.textContent==='恢复启用'&&!restore.disabled,'missing restore');
+  restore.click();q('.km-confirm-accept').click();await wait();
+  check(!row()&&total('deprecated')==='0'&&q('.km-empty').textContent.includes('暂无已弃用'),'restore count or empty state stale');
+  tab('active').click();check(row()&&total('active')==='2'&&writes===before+2,'restored row missing');
+ });
+ await run('状态标签支持键盘，区分其他状态并保留各标签的草稿',async()=>{
+  const current=stores.a;const before=writes;
+  stores.a=[...current,
+   {id:'archive',title:'已过时的构建参数',content:'旧参数仅供查阅。',governance:{status:'deprecated',deprecation:{supersededBy:current[0].id}}},
+   {id:'pending',title:'待审规则',content:'待确认的发布规则。',governance:{status:'candidate'}},
+   {id:'withdrawn',title:'已撤回的规则',content:'退出召回。',governance:{status:'revoked'}},
+   {id:'hidden',title:'被墓碑屏蔽的规则',content:'退出召回。',hiddenByTombstone:true,governance:{status:'confirmed'}}];
+  await view.editor.load();await wait();
+  const tab=key=>q(`.km-filter-${key}`), keydown=key=>d.activeElement.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+  const visible=()=>[...d.querySelectorAll('.km-item')].map(row=>row.dataset.id).join(',');
+  check(visible()===current.map(entry=>entry.id).join(','),'default filter leaked a non-recallable entry');
+  change('textarea','切换标签时待保存的正文');tab('active').focus();keydown('ArrowRight');
+  check(d.activeElement===tab('deprecated')&&visible()==='archive','keyboard did not navigate to deprecated');
+  check(q('.km-govern').disabled&&q('.km-govern').title.includes('替代记忆'),'restore conflict was not shown');
+  keydown('End');check(d.activeElement===tab('other')&&visible()==='pending,withdrawn,hidden','wrong other statuses');
+  check([...d.querySelectorAll('.km-state')].map(node=>node.textContent).join(',')==='候选 · 待审核,已撤回,未启用','wrong status badges');
+  check([...d.querySelectorAll('textarea')].every(field=>field.readOnly)&&[...d.querySelectorAll('.km-govern')].every(node=>node.hidden),'other state exposes a write action');
+  check(q('.km-results[role=tabpanel]').getAttribute('aria-labelledby')===tab('other').id&&tab('active').tabIndex===-1,'tab semantics missing');
+  keydown('Home');check(d.activeElement===tab('active')&&q('textarea').value==='切换标签时待保存的正文'&&view.editor.getState().dirty&&writes===before,'filter lost draft or wrote');
+  q('.km-save').click();await wait();check(stores.a.length===current.length+4&&stores.a.find(entry=>entry.id==='archive').governance.status==='deprecated'&&writes===before+1,'save lost a hidden entry');
+  stores.a=current;await view.editor.load();await wait();
+ });
+ await run('切换项目后默认回到启用标签',async()=>{
+  q('.km-filter-other').click();active={sessionId:'b',projectPath:'D:/Projects/B'};await view.client.refresh();await wait();
+  check(view.editor.getState().projectKey==='group:b'&&q('.km-filter-active').getAttribute('aria-selected')==='true','project inherited previous filter');
+  active={sessionId:'a',projectPath:'D:/Projects/KnowStack'};await view.client.refresh();await wait();
+ });
  await run('项目变化保留脏草稿并锁定旧项目保存',async()=>{change('textarea','未保存草稿');active={sessionId:'b',projectPath:'D:/Projects/B'};await view.client.refresh();check(view.editor.getState().dirty&&q('.km-save').disabled,'draft was redirected');q('.km-refresh').click();q('.km-confirm-accept').click();await wait();check(view.editor.getState().projectKey==='group:b'&&!view.editor.getState().entries.length,'did not follow B');active={sessionId:'a',projectPath:'D:/Projects/KnowStack'};await view.client.refresh();await wait();});
  await run('标题超限即时提示且不重建其他输入节点，修正后恢复保存',async()=>{const first=q('textarea');first.focus();const count=view.editor.getState().entries.length;view.editor.add();const added=view.editor.getState().entries.at(-1),row=[...d.querySelectorAll('.km-item')].at(-1),title=row.querySelector('input');title.value='字'.repeat(25);title.dispatchEvent(new frame.contentWindow.Event('input',{bubbles:true}));view.editor.update(added.id,'content','合规正文');check(q('.km-save').disabled&&row.querySelector('.km-validation').textContent.includes('24'),'length guard missing');check(q('textarea')===first,'unrelated input rebuilt');view.editor.update(added.id,'title','合规标题');check(!q('.km-save').disabled&&!row.querySelector('.km-validation').textContent,'validation did not recover');view.editor.remove(added.id);check(view.editor.getState().entries.length===count&&!view.editor.getState().dirty,'add-remove dirty state lost');});
  await run('长列表仅侧栏内部滚动，窄栏没有横向溢出',async()=>{stores.a=Array.from({length:25},(_,i)=>({id:'long'+i,title:'长期项目知识 '+i,content:'保留完整结论与适用范围，资料位置 docs/reference.md。'.repeat(4)}));await view.editor.load();await wait();const body=q('.km-body');check(body.scrollHeight>body.clientHeight,'no internal scroll');check(q('.knowstack-editor').scrollWidth<=frame.clientWidth,'horizontal overflow');check(q('.knowstack-editor').getBoundingClientRect().bottom<=frame.clientHeight,'footer overflow');});
- await run('诊断懒加载且导出版本、超时阶段和读作业快照，无项目也可查看',async()=>{check(!trace.some(x=>x.channel==='memory.stats'),'stats not lazy');const previous=active;active=null;view.stats.open=true;for(let i=0;i<100&&!q('.ks-stats-json');i++)await pause();const field=q('.ks-stats-json');check(field,'stats did not render');const data=JSON.parse(field.value);check(data.timeoutStages.queue_timeout===1&&data.timeoutStages.claimed_timeout===1,'timeout stages missing');check(data.readState.pendingReadJobs===1&&data.poll.lastClaimAt===1000,'read-state missing');check(data.log.pluginVersion==='0.8.3'&&data.log.schemaVersion===1,'version missing');check(q('.ks-stats-body').textContent.includes('queue_timeout')&&q('.ks-stats-body').textContent.includes('最近一次 Renderer 领取'),'diagnostic rows missing');check(!/sessionId|projectPath|项目仓库/.test(field.value),'private data leaked');view.stats.open=false;active=previous;});
+ await run('顶层标签默认记忆，键盘切换保留草稿与滚动且延迟读取耗时',async()=>{
+  const memory=q('#ks-dock-tab-memory'),stats=q('#ks-dock-tab-stats'),body=q('.km-body');
+  const key=(node,name)=>node.dispatchEvent(new frame.contentWindow.KeyboardEvent('keydown',{key:name,bubbles:true,cancelable:true}));
+  const field=q('textarea'),previous=field.value,before=writes;
+  const statsCalls=()=>trace.filter(x=>x.channel==='memory.stats').length;
+  check(memory.getAttribute('aria-selected')==='true'&&q('#ks-dock-page-stats').hidden&&statsCalls()===0,'wrong default tab or eager statistics');
+  q('.km-delete').click();check(q('.ks-dock-tabs').inert,'confirmation leaves navigation interactive');
+  stats.click();check(!q('#ks-dock-page-memory').hidden&&statsCalls()===0,'confirmation bypassed');q('.km-confirm-cancel').click();
+  change('textarea','跨页保留的草稿');body.scrollTop=120;const offset=body.scrollTop;
+  memory.focus();key(memory,'ArrowRight');
+  check(d.activeElement===stats&&stats.getAttribute('aria-selected')==='true'&&q('#ks-dock-page-memory').hidden&&!q('#ks-dock-page-stats').hidden,'keyboard or pane visibility failed');
+  for(let i=0;i<100&&!q('.ks-stats-json');i++)await pause();
+  check(statsCalls()===1&&q('.ks-stats-json'),'stats did not load exactly once');
+  key(stats,'Home');check(d.activeElement===memory&&q('textarea')===field&&field.value==='跨页保留的草稿'&&body.scrollTop===offset&&view.editor.getState().dirty,'tab switch lost editor state');
+  check(q('.km-filter-active').getAttribute('aria-selected')==='true'&&writes===before,'tab switch changed filter or wrote memory');
+  change('textarea',previous);check(!view.editor.getState().dirty,'draft cleanup failed');
+ });
+ await run('耗时在无项目时可用，表格限宽且刷新和 JSON 导出可用',async()=>{
+  const previous=active;active=null;const stats=q('#ks-dock-tab-stats');stats.click();
+  const fields=()=>q('.ks-stats-json'), [refresh,copy]=d.querySelectorAll('.ks-stats-actions button');
+  const statsCalls=()=>trace.filter(x=>x.channel==='memory.stats').length;
+  const oldField=fields();check(oldField&&statsCalls()===1,'cached stats lost on tab return');
+  refresh.click();for(let i=0;i<100&&fields()===oldField;i++)await pause();
+  const field=fields(),data=JSON.parse(field.value);check(statsCalls()===2&&field!==oldField,'refresh did not read without a project');
+  check(data.timeoutStages.queue_timeout===1&&data.timeoutStages.claimed_timeout===1,'timeout stages missing');
+  check(data.readState.pendingReadJobs===1&&data.poll.lastClaimAt===1000&&data.log.pluginVersion==='0.8.3'&&data.log.schemaVersion===1,'diagnostic fields missing');
+  const wait=[...q('table[aria-label="作业等待"] tbody tr').cells].map(cell=>cell.textContent);
+  check(wait.join(',')==='read,2,2500.00,2500.00,5000.00,5000.00,2','wait table lost averages or headings');
+  check(q('.ks-stats-body').textContent.includes('queue_timeout')&&q('.ks-stats-body').textContent.includes('最近一次 Renderer 领取'),'diagnostic rows missing');
+  check(!/sessionId|projectPath|项目仓库/.test(field.value),'private data leaked');
+  const scroller=q('.ks-stats-table'), statsBody=q('.ks-stats-body');
+  check((scroller.clientWidth>=420||scroller.scrollWidth>scroller.clientWidth)&&statsBody.scrollWidth<=statsBody.clientWidth,'horizontal overflow left table viewport');
+  const top=q('.ks-dock-tabs').getBoundingClientRect().top;q('.ks-stats-body').scrollTop=100;check(q('.ks-dock-tabs').getBoundingClientRect().top===top,'top tab bar scrolled away');
+  copy.click();await pause();check(copiedStats===field.value&&copy.textContent==='已复制','clipboard failed');
+  clipboardOffline=true;copy.click();await pause();check(field.parentElement.open&&copy.textContent==='请手动复制','clipboard fallback inaccessible');clipboardOffline=false;
+  offline=true;refresh.click();await pause();check(fields()===field&&!refresh.disabled&&q('.ks-stats-note').textContent.includes('上次'),'failed refresh lost data or blocked retry');offline=false;
+  q('#ks-dock-tab-memory').click();active=previous;
+ });
  await run('失去项目不回退其他项目，恢复后重新读取',async()=>{active=null;await view.client.refresh();await pause();check(!view.editor.getState().loaded&&!view.client.modes.getState().loaded,'stale current project');active={sessionId:'a',projectPath:'D:/Projects/KnowStack'};await view.client.refresh();await wait();});
  await run('删除静态小字后仍显示真实开关读取错误',async()=>{offline=true;await view.client.refresh();await pause();check(q('.km-mode-hint')&&!q('.km-mode-hint').hidden&&q('.km-mode-hint').textContent.includes('无法核对'),'mode error hidden');offline=false;await view.client.refresh();await wait();check(q('.km-mode-hint').hidden,'static hint returned');});
  await run('主题事件胜过晚到初值，停止后不再修改页面',async()=>{const probeFrame=document.createElement('iframe');probeFrame.hidden=true;document.body.append(probeFrame);const pd=probeFrame.contentDocument;pd.body.innerHTML='<main id="memory-root"></main>';let release,handler,unsubscribed=false;const slow=new Promise(r=>{release=r;});const probe=await bootMemoryView({on(event,fn){if(event==='appearance:changed')handler=fn;return()=>{if(event==='appearance:changed')unsubscribed=true;};},invoke(channel,args){return channel==='app.getAppearance'?slow:bridge.invoke(channel,args);}},pd);handler({base:'dark',locale:'en'});release({base:'light',locale:'zh-CN'});await pause();check(pd.documentElement.dataset.base==='dark'&&pd.documentElement.lang==='en','late initial theme overwrote event');probe.stop();handler({base:'light'});check(unsubscribed&&!pd.getElementById('memory-root').children.length&&pd.documentElement.dataset.base==='dark'&&!pd.head.querySelector('style'),'late response or cleanup leak');probeFrame.remove();});
@@ -49,4 +141,6 @@ window.runBrowserTests=async()=>{const passed=[];const run=async(name,fn)=>{awai
  const result={passed:passed.length,failed:0,tests:passed,startup,layout};document.getElementById('results').textContent=JSON.stringify(result,null,2);return result;
 }catch(error){const result={passed:passed.length,failed:1,error:error.message,tests:passed};document.getElementById('results').textContent=JSON.stringify(result,null,2);return result;}};
 window.previewEmpty=async()=>{stores.a=[];await view.editor.load();await wait();};
+window.previewStats=()=>q('#ks-dock-tab-stats').click();
+window.previewMemory=()=>q('#ks-dock-tab-memory').click();
 </script></body></html>

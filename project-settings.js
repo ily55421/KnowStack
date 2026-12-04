@@ -48,6 +48,7 @@ function createProjectSettings({ getSettings, setSettings }) {
       autoDelete: current?.autoDelete === true,
       modes: parseModes(current?.projectModes),
       deleteModes: parseModes(current?.projectDeleteModes),
+      deprecateModes: parseModes(current?.projectDeprecateModes),
     };
   };
   const view = current => ({
@@ -57,36 +58,42 @@ function createProjectSettings({ getSettings, setSettings }) {
       ...project,
       autoSave: Object.hasOwn(current.modes, project.path) ? current.modes[project.path] : current.autoSave,
       autoDelete: Object.hasOwn(current.deleteModes, project.path) ? current.deleteModes[project.path] : current.autoDelete,
+      autoDeprecate: current.deprecateModes[project.path] === true,
     })),
   });
-  async function writeModes(current, modes, deleteModes) {
+  async function writeModes(current, modes, deleteModes, deprecateModes = current.deprecateModes) {
     const patch = {};
     if (JSON.stringify(current.modes) !== JSON.stringify(modes)) patch.projectModes = JSON.stringify(modes);
     if (JSON.stringify(current.deleteModes) !== JSON.stringify(deleteModes)) patch.projectDeleteModes = JSON.stringify(deleteModes);
+    if (JSON.stringify(current.deprecateModes) !== JSON.stringify(deprecateModes)) patch.projectDeprecateModes = JSON.stringify(deprecateModes);
     if (Object.keys(patch).length) await setSettings(patch);
-    return { ...current, modes, deleteModes };
+    return { ...current, modes, deleteModes, deprecateModes };
   }
   const patchModeInternal = async (path, patch, requireKnown = false) => {
     const key = pathKey(path);
     const project = projects?.find(p => p.paths.includes(key));
     if (!key || (requireKnown && !project)) throw new Error('Project is unavailable');
     if (!patch || typeof patch !== 'object') throw new Error('Invalid project mode');
-    const { autoSave, autoDelete } = patch;
-    if (autoSave === undefined && autoDelete === undefined) throw new Error('Invalid project mode');
+    const { autoSave, autoDelete, autoDeprecate } = patch;
+    if (autoSave === undefined && autoDelete === undefined && autoDeprecate === undefined) throw new Error('Invalid project mode');
     if (autoSave !== undefined && typeof autoSave !== 'boolean') throw new Error('Invalid project mode');
     if (autoDelete !== undefined && typeof autoDelete !== 'boolean') throw new Error('Invalid project mode');
+    if (autoDeprecate !== undefined && typeof autoDeprecate !== 'boolean') throw new Error('Invalid project mode');
 
     const current = await config();
     const modes = Object.assign(Object.create(null), current.modes);
     const deleteModes = Object.assign(Object.create(null), current.deleteModes);
+    const deprecateModes = Object.assign(Object.create(null), current.deprecateModes);
     const targets = project?.paths ?? [key];
     if (autoSave !== undefined) for (const p of targets) modes[p] = autoSave;
     if (autoDelete !== undefined) for (const p of targets) deleteModes[p] = autoDelete;
-    if (Object.keys(modes).length > LIMIT || Object.keys(deleteModes).length > LIMIT) throw new Error('Project mode limit reached');
-    await writeModes(current, modes, deleteModes);
+    if (autoDeprecate !== undefined) deprecateModes[key] = autoDeprecate;
+    if ([modes, deleteModes, deprecateModes].some(values => Object.keys(values).length > LIMIT)) throw new Error('Project mode limit reached');
+    await writeModes(current, modes, deleteModes, deprecateModes);
     return {
       autoSave: Object.hasOwn(modes, key) ? modes[key] : current.autoSave,
       autoDelete: Object.hasOwn(deleteModes, key) ? deleteModes[key] : current.autoDelete,
+      autoDeprecate: deprecateModes[key] === true,
     };
   };
   return {
@@ -96,6 +103,7 @@ function createProjectSettings({ getSettings, setSettings }) {
       return {
         autoSave: Object.hasOwn(current.modes, key) ? current.modes[key] : current.autoSave,
         autoDelete: Object.hasOwn(current.deleteModes, key) ? current.deleteModes[key] : current.autoDelete,
+        autoDeprecate: current.deprecateModes[key] === true,
       };
     }),
     sync: input => serialize(async () => {

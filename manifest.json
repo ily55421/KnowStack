@@ -2,12 +2,12 @@
   "schemaVersion": 1,
   "id": "local.project-memory-api-probe",
   "name": "KnowStack",
-  "version": "0.9.20",
+  "version": "0.9.25",
   "description": "Project memory stored as one JSON file per project: <project>/.knowstack/memory.json.",
   "author": "KnowStack",
   "main": "main.js",
   "renderer": "renderer/knowstack.mjs",
-  "permissions": ["agent.tool.register", "agent.extension", "renderer.extension", "ui.view", "fs.read", "fs.write"],
+  "permissions": ["agent.tool.register", "agent.extension", "renderer.extension", "ui.view", "session.read", "fs.read", "fs.write"],
   "rendererActions": ["plugin.call"],
   "rendererCallMethods": ["connect", "next", "report", "mode", "review", "projects", "backend", "editor", "outdated", "authorize", "stats", "sync"],
   "activationEvents": ["onStartup"],
@@ -20,12 +20,12 @@
     "en": {
       "name": "KnowStack",
       "description": "Reusable project facts stored as one JSON file per project at .knowstack/memory.json.",
-      "safetyNotes": "Memory is stored per project as <project>/.knowstack/memory.json and read/written directly through the plugin's file grant; there is no database, no local server and no network access. Each project has exactly one file, so copying or moving a project directory carries its memory with it. Writes are serialized per file, checked against the revision the caller read (a stale revision fails closed instead of overwriting another window), and read back after writing; an uncertain write blocks further writes to the same file until it is verified. A missing file starts as empty memory; a malformed file fails closed instead of being treated as empty. Auto-save defaults ON and autonomous deletion OFF. The session project is resolved from the active PI session in the main process, never from the panel or the model, and a mismatched session fails closed. Timing diagnostics contain no memory text, project paths or session IDs and persist only in .knowstack/timings.jsonl."
+      "safetyNotes": "Project memories live in <project>/.knowstack/memory.json. Writes are serialized, revision checked and verified by read-back. Session access verifies user quotes in the invoking session and stores hashes and source offsets. Deprecation requires a project-specific grant and excludes retained history from recall. Withdrawal requires a separate grant. Physical erasure is a user action in the memory manager."
     },
     "zh-CN": {
       "name": "知栈 · KnowStack",
       "description": "统一管理长期项目记忆：每个项目把记忆存成自己目录下的 .knowstack/memory.json，一个项目一个文件，可直接备份与迁移。",
-      "safetyNotes": "记忆按项目保存在 <项目目录>/.knowstack/memory.json，通过插件的文件授权直接读写；不使用数据库、不起本机服务、不发起任何网络请求。一个项目只有一个文件，复制或搬走项目目录会连同记忆一起带走。写入按文件串行执行，并与调用方读取时的修订号比对：修订号过期即失败关闭，绝不覆盖另一个窗口的修改；写入后会回读核对，结果不明时阻止该文件后续写入，直到人工核对。文件不存在时按空记忆开始；文件损坏时失败关闭，绝不当作空记忆。自动保存默认开、模型删除默认关。当前会话项目由主体进程从活动会话解析，面板和模型都不能指定，会话不匹配即失败关闭。诊断只写 .knowstack/timings.jsonl，不含记忆正文、项目路径和会话 ID。"
+      "safetyNotes": "项目记忆保存在 <项目目录>/.knowstack/memory.json。写入按项目串行，检查修订并回读核验。session.read 仅用于核验调用会话的逐字证据，只持久化哈希与来源定位。弃用需项目单独授权，保留原记录并停止召回。模型可按单独授权撤回，物理删除由用户在记忆管理界面执行。"
     }
   },
   "contributes": {
@@ -34,7 +34,7 @@
     "agentTools": [
       {
         "name": "read_memory",
-        "description": "Read the complete current project's long-term memory only when the user asks to inspect all entries, edit the full list, or search results are insufficient/truncated. Returns all entries and a same-session/same-turn readToken valid for 5 minutes. For ordinary turn-start recall use search_memory to return a small ranked subset backed by the same complete snapshot. Failure is not empty memory; never choose a Scope or bypass backend controls.",
+        "description": "Read all currently recallable facts in the trusted project only when the user asks to inspect them or search results are insufficient. Includes a same-session/same-turn readToken valid for 5 minutes. Historical entries are in the user-facing memory manager. For ordinary recall use search_memory.",
         "risk": "low",
         "schema": { "type": "object", "properties": {}, "additionalProperties": false }
       },
@@ -49,22 +49,21 @@
       },
       {
         "name": "remember",
-        "description": "At the END of EVERY user turn save only genuinely new reusable project facts: verified repository URLs, durable constraints, stable decisions, or conversation topic plus a verified lookup location. No progress logs, routine test results or temporary paths. Deduplicate semantically using a fresh readToken. autoSave ON saves directly; OFF requires real user review. Corrections use update_memory. Never retry unverified writes.",
+        "description": "Propose durable project facts backed by a verbatim quote from a user message in the invoking session. The server verifies the quote and stores only hashes and source location. Inferred facts and topic conflicts remain persistent candidates until reviewed. semanticKey is explicit topic identity; an automatic text key does not identify paraphrases. Never submit evidence that the user did not say.",
         "risk": "high",
         "schema": {
           "type": "object",
           "properties": {
             "readToken": { "type": "string", "minLength": 1 },
+            "assertion": { "type": "string", "enum": ["explicit", "inferred"] },
             "items": {
               "type": "array", "maxItems": 3,
-              "items": {
-                "type": "object",
-                "properties": {
-                  "title": { "type": "string", "minLength": 1, "maxLength": 24 },
-                  "content": { "type": "string", "minLength": 1, "maxLength": 300 }
-                },
-                "required": ["title", "content"], "additionalProperties": false
-              }
+              "items": { "type": "object", "properties": {
+                "title": { "type": "string", "minLength": 1, "maxLength": 24 },
+                "content": { "type": "string", "minLength": 1, "maxLength": 300 },
+                "evidence": { "type": "string", "minLength": 4, "maxLength": 600 },
+                "semanticKey": { "type": "string", "minLength": 1, "maxLength": 128 }
+              }, "required": ["title", "content", "evidence"], "additionalProperties": false }
             }
           },
           "required": ["readToken", "items"], "additionalProperties": false
@@ -72,7 +71,7 @@
       },
       {
         "name": "report_outdated_memory",
-        "description": "After the start-of-turn memory check or new evidence during the task, report 1–3 possibly obsolete entries with concrete evidence and a valid same-session/same-turn readToken. Reminder only: users inspect and manually delete; NEVER modify memory, even with auto-save ON. Age or non-use alone is not evidence. Respect duplicates. On status reported append finalReminder verbatim to the FINAL answer outside code fences to show the reminder card.",
+        "description": "Report 1–3 possibly obsolete currently recallable entries with concrete evidence and a valid same-session/same-turn readToken. This only creates a reminder for the user. Age or non-use alone is not evidence. On status reported append finalReminder verbatim to the FINAL answer outside code fences.",
         "risk": "low",
         "schema": {
           "type": "object",
@@ -95,36 +94,41 @@
         }
       },
       {
-        "name": "update_memory",
-        "description": "Update 1–3 existing project memories in the selected backend by ID when verified facts change. Always available, independent of autoSave. Requires fresh same-session/same-turn readToken, title, complete content and evidence. Keep the ID and still-valid conditions. Never blank a memory to bypass deletion; do not retry an unverified write.",
+        "name": "deprecate_memory",
+        "description": "Deprecate one currently recallable record with a fresh same-session/same-turn readToken, project autoDeprecate permission, and verbatim user evidence that names the obsolete fact. Optionally propose a new replacement in the same call. The old record stops being recalled only when the replacement is confirmed in the same commit. Ambiguous or inferred replacements require user review. Use report_outdated_memory if evidence is insufficient. Never retry unverified writes.",
         "risk": "high",
         "schema": { "type": "object", "properties": {
           "readToken": { "type": "string", "minLength": 1 },
-          "items": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "object", "properties": {
-            "memoryId": { "type": "string", "minLength": 1, "maxLength": 200 },
-            "title": { "type": "string", "description": "Changed titles require 1–24 characters and no line breaks; an unchanged legacy title may be preserved against the read basis." },
-            "content": { "type": "string", "description": "Changed content requires 1–300 characters; unchanged legacy content may be preserved against the read basis." },
-            "evidence": { "type": "string", "minLength": 1, "maxLength": 600 }
-          }, "required": ["memoryId", "title", "content", "evidence"], "additionalProperties": false } }
-        }, "required": ["readToken", "items"], "additionalProperties": false }
+          "memoryId": { "type": "string", "minLength": 1, "maxLength": 200 },
+          "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
+          "evidence": { "type": "string", "minLength": 4, "maxLength": 600 },
+          "replacement": { "type": "object", "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 24 },
+            "content": { "type": "string", "minLength": 1, "maxLength": 300 },
+            "evidence": { "type": "string", "minLength": 4, "maxLength": 600 },
+            "assertion": { "type": "string", "enum": ["explicit", "inferred"] }
+          }, "required": ["title", "content", "evidence"], "additionalProperties": false }
+        }, "required": ["readToken", "memoryId", "reason", "evidence"], "additionalProperties": false }
       },
       {
-        "name": "delete_memory",
-        "description": "Autonomously delete 1–3 proven obsolete project memories in the selected backend by ID ONLY when autoDelete is ON. PowerContext deletion marks forgotten. Requires fresh same-session/same-turn readToken, specific reason and concrete evidence. Changed facts should be updated. OFF: report_outdated_memory for user review; never enable the switch or simulate clicks. Never retry an unverified write.",
+        "name": "revoke_memory",
+        "description": "Create a durable record/topic tombstone only when the latest user message directly asks to withdraw or forget the named memory. Quote the request including its precise memory title, content or ID. Requires a fresh same-session/same-turn readToken and independent withdrawal permission (autoDelete). Physical erasure is a user action in the memory manager. Use deprecate_memory for obsolete facts that may have a successor.",
         "risk": "high",
         "schema": { "type": "object", "properties": {
           "readToken": { "type": "string", "minLength": 1 },
           "items": { "type": "array", "minItems": 1, "maxItems": 3, "items": { "type": "object", "properties": {
             "memoryId": { "type": "string", "minLength": 1, "maxLength": 200 },
             "reason": { "type": "string", "minLength": 1, "maxLength": 300 },
-            "evidence": { "type": "string", "minLength": 1, "maxLength": 600 }
+            "evidence": { "type": "string", "minLength": 4, "maxLength": 600 },
+            "revokeScope": { "type": "string", "enum": ["record", "topic"] }
           }, "required": ["memoryId", "reason", "evidence"], "additionalProperties": false } }
         }, "required": ["readToken", "items"], "additionalProperties": false }
       }
     ],
     "settings": [
       { "key": "autoSave", "type": "boolean", "default": true, "title": "默认自动保存项目记忆", "description": "仅保存长期可复用的新知识；已有项目选择不变。关闭后可人工确认保存。" },
-      { "key": "autoDelete", "type": "boolean", "default": false, "title": "默认允许模型删除记忆", "description": "新项目默认值；已有项目独立控制。开启后模型可依据证据删除明确失效条目，不影响手动删除或始终可用的修改。" },
+      { "key": "autoDelete", "type": "boolean", "default": false, "title": "默认允许模型撤回记忆", "description": "独立控制有明确用户撤回原话的墓碑操作。物理删除通过用户管理界面执行。" },
+      { "key": "projectDeprecateModes", "type": "string", "default": "{}", "title": "项目记忆弃用授权", "description": "仅由项目管理界面写入的项目授权映射。未配置的项目默认关闭。", "hidden": true },
       { "key": "storageBackend", "type": "string", "default": "json-file", "title": "记忆后端", "description": "固定为 json-file：每个项目的记忆保存在该项目目录下的 .knowstack/memory.json，可直接备份、迁移和版本管理。" }
     ]
   }

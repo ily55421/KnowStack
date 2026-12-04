@@ -65,7 +65,7 @@ export function mountSettings(container, controller, onClose, doc = document, ve
   const header = el('header'); const heading = el('div');
   const title = el('h2', '', '知栈 · KnowStack 设置');
   if (version) { const badge = el('span', 'ks-version', version); badge.title = '当前加载的插件版本'; title.append(badge); }
-  heading.append(title, el('p', '', '管理项目记忆保存与清理。删除开关仅限模型自主删除，手动删除不受限，修改功能始终开启无开关。'));
+  heading.append(title, el('p', '', '管理项目记忆的自动保存和模型治理权限。'));
   const dismiss = el('button', 'ks-close', '×'); dismiss.type = 'button'; dismiss.dataset.ksKey = 'close'; dismiss.setAttribute('aria-label', '关闭设置'); dismiss.addEventListener('click', close);
   header.append(heading, dismiss);
   const body = el('div', 'ks-body');
@@ -87,14 +87,14 @@ export function mountSettings(container, controller, onClose, doc = document, ve
   defaultSaveRow.append(defaultSaveCopy, defaultSave);
   const defaultDeleteRow = el('div', 'ks-row ks-default-item');
   const defaultDeleteCopy = el('div', 'ks-copy');
-  defaultDeleteCopy.append(el('strong', '', '默认允许模型自主删除'), el('p', '', '新项目按此开关初始化自主删除（仅限模型自主清理，手动删除不受限）。'));
-  const defaultDelete = switchFor('默认允许模型自主删除', 'default-delete', value => controller.setDefault(value, 'autoDelete'));
+  defaultDeleteCopy.append(el('strong', '', '默认允许模型撤回记忆'), el('p', '', '新项目按此开关初始化模型撤回权限。'));
+  const defaultDelete = switchFor('默认允许模型撤回记忆', 'default-delete', value => controller.setDefault(value, 'autoDelete'));
   defaultDeleteRow.append(defaultDeleteCopy, defaultDelete);
   defaultBox.append(defaultSaveRow, defaultDeleteRow);
   const listHeading = el('div', 'ks-list-heading'); const count = el('h3'); listHeading.append(count);
   const refresh = el('button', 'ks-refresh', '刷新'); refresh.type = 'button'; refresh.dataset.ksKey = 'refresh';
   refresh.addEventListener('click', () => { void controller.refresh().catch(() => {}); }); listHeading.append(refresh);
-  const hint = el('p', 'ks-hint', '说明：删除开关仅控制模型自主清理，手动删除随时可用；修改功能始终可用且不设开关。');
+  const hint = el('p', 'ks-hint', '弃用权限按项目开启，弃用后记忆退出召回并保留历史。撤回权限独立设置。');
   const list = el('ul', 'ks-list'); const rows = new Map();
   const empty = el('p', 'ks-empty'); const error = el('p', 'ks-error'); error.setAttribute('role', 'alert');
   body.append(storageBox, defaultBox, listHeading, hint, list, empty, error);
@@ -124,15 +124,18 @@ export function mountSettings(container, controller, onClose, doc = document, ve
         const name = el('strong'); const path = el('span', 'ks-path'); copy.append(name, path);
         const switches = el('div', 'ks-switches');
         const save = switchFor('', project.path, value => controller.setProject(project.path, value, 'autoSave'));
-        const del = switchFor('', `${project.path}:delete`, value => controller.setProject(project.path, value, 'autoDelete'));
+        const deprecate = switchFor('', `${project.path}:deprecate`, value => controller.setProject(project.path, value, 'autoDeprecate'));
+        const revoke = switchFor('', `${project.path}:delete`, value => controller.setProject(project.path, value, 'autoDelete'));
         const saveCol = el('div', 'ks-switch-col'); saveCol.append(el('span', 'ks-switch-tag', '保存'), save);
-        const deleteCol = el('div', 'ks-switch-col'); deleteCol.append(el('span', 'ks-switch-tag', '删除'), del);
-        switches.append(saveCol, deleteCol); row.append(copy, switches);
-        item = { row, name, path, save, del }; rows.set(project.path, item);
+        const deprecateCol = el('div', 'ks-switch-col'); deprecateCol.append(el('span', 'ks-switch-tag', '弃用'), deprecate);
+        const revokeCol = el('div', 'ks-switch-col'); revokeCol.append(el('span', 'ks-switch-tag', '撤回'), revoke);
+        switches.append(saveCol, deprecateCol, revokeCol); row.append(copy, switches);
+        item = { row, name, path, save, deprecate, revoke }; rows.set(project.path, item);
       }
       setText(item.name, project.name); setText(item.path, project.path);
       updateSwitch(item.save, project.autoSave, state, `${project.name} 自动保存（${project.path}）`);
-      updateSwitch(item.del, project.autoDelete, state, `${project.name} 模型自主删除（${project.path}）`);
+      updateSwitch(item.deprecate, project.autoDeprecate === true, state, `${project.name} 允许模型弃用记忆（${project.path}）`);
+      updateSwitch(item.revoke, project.autoDelete, state, `${project.name} 允许模型撤回记忆（${project.path}）`);
       if (item.row !== cursor) list.insertBefore(item.row, cursor);
       cursor = item.row.nextElementSibling;
     }

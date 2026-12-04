@@ -71,9 +71,17 @@ function deferred() {
 }
 const reviews=(r,action)=>r.calls.filter(c=>c.method==='review'&&c.args.action===action);
 
+test('governance statuses have distinct labels; candidates and revocations are not saved',async()=>{
+  const {STATUS_LABELS}=await import('../renderer/receipt-state.mjs');
+  for(const status of ['confirmed','candidate','rejected','revoked','unverified'])assert.ok(STATUS_LABELS[status],`missing label for ${status}`);
+  assert.match(STATUS_LABELS.confirmed,/已确认/);assert.match(STATUS_LABELS.candidate,/候选.*尚未确认或保存/);
+  assert.match(STATUS_LABELS.rejected,/已拒绝/);assert.match(STATUS_LABELS.revoked,/已撤回/);assert.match(STATUS_LABELS.unverified,/待确认/);
+  assert.doesNotMatch(STATUS_LABELS.candidate,/已保存/);assert.doesNotMatch(STATUS_LABELS.revoked,/已保存/);
+});
+
 test('renderer loads only new cards, polls no write on load, disposes registrations',async()=>{
   const r=await rendererHarness();
-  assert.deepEqual(r.registrations.filter(x=>x.slot==='toolCard').map(x=>x.toolName),['read_memory','search_memory','remember','update_memory','delete_memory','report_outdated_memory']);
+  assert.deepEqual(r.registrations.filter(x=>x.slot==='toolCard').map(x=>x.toolName),['read_memory','search_memory','remember','deprecate_memory','revoke_memory','report_outdated_memory']);
   assert.equal(r.registrations.filter(x=>x.slot==='entryExtra').length,1);
   assert.equal(r.calls.some(x=>['review','report'].includes(x.method)),false);
   await tick();
@@ -251,6 +259,163 @@ test('per-project checkbox dispatches an explicit persisted mode change',async()
   }finally{r.cleanup();}
 });
 
+test('candidate governance card retains review buttons and sends batch/session/action',async()=>{
+  const candidate={...manual,status:'awaiting_review',items:[{...lesson,governance:{status:'candidate',evidenceStatus:'unverified',semanticKey:'build.cache'}}]};
+  const r=await rendererHarness(async(method,args)=>{
+    if(method==='mode')return{autoSave:false};
+    if(method==='review'&&args.action==='reject')return{...candidate,status:'rejected',items:[],saved:[]};
+    return candidate;
+  });
+  try{
+    let tree=r.render(props(candidate));
+    assert.match(text(tree),/待确认.*尚未保存/);assert.doesNotMatch(text(tree),/回读验证成功/);
+    assert.deepEqual(nodes(tree,'button').map(n=>text(n)),['保存这些记忆','不保存']);
+    await nodes(tree,'button').find(n=>text(n)==='保存这些记忆').props.onClick();
+    tree=r.render(props(candidate));assert.equal(nodes(tree,'button').length,2);
+    assert.deepEqual(JSON.parse(JSON.stringify(r.calls.find(c=>c.method==='review'&&c.args.action==='approve').args)),{batchId:'batch',sessionId:'a',action:'approve',lease:'lease'});
+    await nodes(tree,'button').find(n=>text(n)==='不保存').props.onClick();
+    const review=r.calls.find(c=>c.method==='review'&&c.args.action==='reject');
+    assert.deepEqual(JSON.parse(JSON.stringify(review.args)),{batchId:'batch',sessionId:'a',action:'reject',lease:'lease'});
+    const result=r.render(props(candidate));assert.equal(nodes(result,'button').length,0);assert.match(text(result),/已拒绝/);
+  }finally{r.cleanup();}
+});
+
+test('普通候选的审批冲突保留拒绝入口并展示原因', async () => {
+  const r = await rendererHarness(async (method, args) => {
+    if (method === 'mode') return { autoSave: false };
+    if (args.action === 'approve') return { status: 'failed', errorCode: 'MEMORY_REVIEW_CONFLICT', reviewPending: true };
+    if (args.action === 'reject') return { ...manual, status: 'rejected', items: [] };
+    return manual;
+  });
+  try {
+    const input = props(manual);
+    const button = label => nodes(r.render(input), 'button').find(node => text(node) === label);
+    await button('保存这些记忆').props.onClick();
+    assert.match(text(r.render(input)), /仍有冲突/);
+    await button('不保存').props.onClick();
+    assert.match(text(r.render(input)), /已拒绝/);
+  } finally { r.cleanup(); }
+});
+
+test('替代审核明确写前失败时保留待审卡和拒绝入口',async()=>{
+  const candidate={...manual,operation:'deprecate',prior:{id:'old',title:'旧构建',content:'使用旧版本。'},items:[lesson]};
+  const r=await rendererHarness(async(method,args)=>{
+    if(method==='review'&&args.action==='approve')return{status:'failed',errorCode:'AUTO_DEPRECATE_DISABLED',reviewPending:true};
+    if(method==='review'&&args.action==='reject')return{...candidate,status:'rejected'};
+    return candidate;
+  });
+  const input=props(candidate),render=()=>r.render(input,'deprecate_memory');
+  try{
+    let tree=render();
+    assert.match(text(tree),/原结论.*旧构建.*拟替代的结论/);
+    await nodes(tree,'button').find(n=>text(n)==='批准弃用并替代').props.onClick();
+    tree=render();
+    assert.match(text(tree),/待审核.*AUTO_DEPRECATE_DISABLED/);
+    await nodes(tree,'button').find(n=>text(n)==='拒绝替代').props.onClick();
+    tree=render();
+    assert.match(text(tree),/替代提案已拒绝/);
+    assert.equal(nodes(tree,'button').length,0);
+  }finally{r.cleanup();}
+});
+
+class UiElement {
+  constructor(doc,tag){this.doc=doc;this.tagName=tag;this.children=[];this.parentNode=null;this.dataset={};this.attributes=new Map();this.events=new Map();this._text='';this.className='';this.hidden=false;this.disabled=false;this.value='';}
+  get textContent(){return this._text+this.children.map(node=>node.textContent).join('');}
+  set textContent(value){this.replaceChildren();this._text=String(value);}
+  get lastElementChild(){return this.children.at(-1)??null;}
+  get isConnected(){return this.doc.body.contains(this);}
+  setAttribute(name,value){this.attributes.set(name,String(value));}
+  getAttribute(name){return this.attributes.get(name)??null;}
+  append(...nodes){for(const node of nodes)this.insertBefore(node,null);}
+  insertBefore(node,reference){node.remove();const i=reference===null?this.children.length:this.children.indexOf(reference);this.children.splice(i,0,node);node.parentNode=this;}
+  replaceChildren(...nodes){for(const node of [...this.children])node.remove();this._text='';this.append(...nodes);}
+  remove(){if(!this.parentNode)return;const i=this.parentNode.children.indexOf(this);this.parentNode.children.splice(i,1);this.parentNode=null;}
+  contains(node){return this===node||this.children.some(child=>child.contains(node));}
+  addEventListener(name,fn){if(!this.events.has(name))this.events.set(name,[]);this.events.get(name).push(fn);}
+  fire(name){for(const fn of this.events.get(name)??[])fn({target:this});}
+  focus(){this.doc.activeElement=this;}
+  querySelectorAll(selector){const match=node=>selector.startsWith('.')?node.className.split(' ').includes(selector.slice(1)):node.tagName===selector;
+    return this.children.flatMap(node=>[...(match(node)?[node]:[]),...node.querySelectorAll(selector)]);}
+  querySelector(selector){return this.querySelectorAll(selector)[0]??null;}
+  setCustomValidity(){}
+  scrollIntoView(){}
+}
+function uiDocument(){
+  const doc={createElement(tag){return new UiElement(doc,tag);},createElementNS(_ns,tag){return new UiElement(doc,tag);},defaultView:{crypto:{randomUUID:()=> 'test-confirm'}}};
+  doc.body=new UiElement(doc,'body');doc.activeElement=doc.body;return doc;
+}
+test('sidebar uses governance projected by the production editor and excludes it from save payload',async()=>{
+  const {mountMemoryEditor}=await import('../renderer/memory-ui.mjs');
+  const {createMemoryEditor}=await import('../renderer/memory-editor.mjs');
+  const hostile='<img src=x onerror=bad()>',entry={id:'id',title:'规则',content:'正文',governance:{status:'confirmed',evidenceStatus:'verified',semanticKey:hostile}};
+  const candidate={id:'candidate',title:'候选',content:'候选正文',governance:{status:'candidate'}};
+  let removed=0,savedPayload,deletedIds;
+  const project={key:'json-file:project',name:'项目',path:'/project'};
+  const controller=createMemoryEditor({projects:async()=>[project],read:async()=>({project,entries:[entry,candidate],recallIds:['id'],stamp:'basis'}),save:async(_basis,entries,options)=>{savedPayload=entries;deletedIds=options.deletedIds;return{status:'saved',basis:{project,entries:entries.map(item=>({...item,governance:item.id==='id'?entry.governance:candidate.governance})),recallIds:['id'],stamp:'after'}};}});
+  await controller.load();
+  assert.equal(controller.getState().governance.candidate.status,'candidate');
+  const wrapped=Object.create(controller);
+  wrapped.remove=id=>{removed++;controller.remove(id);};
+  const doc=uiDocument(),container=doc.createElement('div');doc.body.append(container);
+  const dispose=mountMemoryEditor(container,wrapped,()=>{},doc);
+  try{
+    assert.deepEqual(container.querySelectorAll('.km-item').map(row=>row.dataset.id),['id']);
+    const governance=container.querySelector('.km-governance');
+    assert.match(governance.textContent,/治理状态：已确认.*证据核验：已核验/);
+    assert.ok(governance.textContent.includes(hostile));
+    assert.equal(container.querySelectorAll('img').length,0,'语义键按纯文本显示');
+    controller.update('id','content','编辑后的正文');
+    await controller.save();
+    assert.deepEqual(Object.keys(savedPayload[0]).sort(),['content','id','title'],'保存 payload 不能包含治理字段');
+    assert.equal(controller.getState().error,'');
+    assert.equal(controller.getState().governance.candidate.status,'candidate');
+    assert.deepEqual(savedPayload.map(item=>item.id),['id','candidate'],'当前视图保存不会丢弃隐藏候选');
+    assert.deepEqual(deletedIds,[]);
+    container.querySelector('.km-filter-other').fire('click');
+    assert.match(container.querySelector('.km-governance').textContent,/治理状态：候选/);
+    assert.equal(container.querySelector('textarea').readOnly,true);
+    container.querySelector('.km-filter-active').fire('click');
+    const erase=container.querySelector('.km-delete');
+    assert.equal(erase.getAttribute('aria-label'),'物理删除第 1 条记忆');
+    erase.fire('click');
+    const confirmation=container.querySelector('.knowstack-memory-confirm');
+    assert.match(confirmation.textContent,/物理删除/);
+    assert.match(confirmation.textContent,/保存记忆/);
+    assert.equal(removed,0);
+    confirmation.querySelector('.km-confirm-accept').fire('click');
+    assert.equal(removed,1,'确认只修改草稿');
+    assert.deepEqual(deletedIds,[],'确认不会立即提交');
+    await controller.save();
+    assert.deepEqual(deletedIds,['id']);assert.deepEqual(savedPayload.map(item=>item.id),['candidate']);
+  }finally{dispose();controller.stop();}
+});
+
+test('sidebar save retry uses the same three-field payload and retains governance',async()=>{
+  const {createMemoryEditor}=await import('../renderer/memory-editor.mjs');
+  const project={key:'json-file:project',name:'项目',path:'/project'};
+  const entry={id:'id',title:'规则',content:'正文',governance:{status:'confirmed',evidenceStatus:'verified'}};
+  const payloads=[];
+  const controller=createMemoryEditor({
+    projects:async()=>[project],
+    read:async()=>({project,entries:[entry],stamp:'basis'}),
+    save:async(_basis,entries)=>{
+      payloads.push(entries);
+      if(payloads.length===1)return{status:'failed',errorCode:'READ_TOKEN_EXPIRED'};
+      return{status:'saved',basis:{project,entries:entries.map(item=>({...item,governance:{...entry.governance,status:'unverified'}})),stamp:'after'}};
+    },
+  });
+  try{
+    await controller.load();
+    controller.update('id','content','更新后的正文');
+    await controller.save();
+    assert.equal(payloads.length,2);
+    for(const payload of payloads)assert.deepEqual(payload,[{id:'id',title:'规则',content:'更新后的正文'}]);
+    assert.equal(controller.getState().error,'');
+    assert.equal(controller.getState().dirty,false);
+    assert.equal(controller.getState().governance.id.status,'unverified','按保存回读刷新治理状态');
+  }finally{controller.stop();}
+});
+
 test('unknown or failed auto-save lookup is not presented as disabled',async()=>{
   const r=await rendererHarness(async()=>{throw Error('offline');});const p=props({status:'read',entries:[],autoSave:true});
   try{
@@ -286,13 +451,15 @@ test('new main registers only formal tools and forwards trusted context',async()
   const registered=[];const removed=[];const events=[];let stopped=0;
   const source=fs.readFileSync(path.join(root,manifest.main),'utf8');
   const realRequire=createRequire(path.join(root,manifest.main));
-  const fakeService={update(){return{status:'updated'};},delete(){return{status:'deleted'};},stop(){stopped++;},read(args,ctx){events.push({kind:'read',args,ctx});return{status:'read'};},search(args,ctx){events.push({kind:'search',args,ctx});return{status:'searched'};},remember(args,ctx){events.push({kind:'remember',args,ctx});return{status:'skipped'};},reportOutdated(args,ctx){events.push({kind:'outdated',args,ctx});return{status:'reported'};},renderer(method,args){return{method,args};}};
+  const fakeService={deprecate(args,ctx){events.push({kind:'deprecate',args,ctx});return{status:'deprecated'};},revoke(){return{status:'revoked'};},stop(){stopped++;},read(args,ctx){events.push({kind:'read',args,ctx});return{status:'read'};},search(args,ctx){events.push({kind:'search',args,ctx});return{status:'searched'};},remember(args,ctx){events.push({kind:'remember',args,ctx});return{status:'skipped'};},reportOutdated(args,ctx){events.push({kind:'outdated',args,ctx});return{status:'reported'};},renderer(method,args){return{method,args};}};
   const sandbox={module:{exports:{}},require:name=>name==='./memory-service.js'?{createService:()=>fakeService}:realRequire(name),pi:{agent:{registerTool:async x=>registered.push(x),unregisterTool:async name=>removed.push(name)}}};
   vm.runInNewContext(source,sandbox);await sandbox.module.exports.onLoad();
   assert.deepEqual(registered.map(t=>t.name),manifest.contributes.agentTools.map(t=>t.name));assert.equal(events.length,0);
   const ctx={sessionId:'real-session',turnId:'real-turn'};
-  await registered[0].execute({},ctx);await registered[1].execute({query:'build'},ctx);await registered[2].execute({items:[]},ctx);await registered[3].execute({items:[]},ctx);
-  assert.ok(events.every(e=>e.ctx===ctx));assert.equal(events[1].kind,'search');assert.equal(events[3].kind,'outdated');
+  for(const [name,args] of [['read_memory',{}],['search_memory',{query:'build'}],['remember',{items:[]}],['report_outdated_memory',{items:[]}],['deprecate_memory',{readToken:'token',memoryId:'old',reason:'changed',evidence:'old rule is obsolete'}]]){
+    await registered.find(tool=>tool.name===name).execute(args,ctx);
+  }
+  assert.ok(events.every(e=>e.ctx===ctx));assert.deepEqual(events.map(e=>e.kind),['read','search','remember','outdated','deprecate']);
   await sandbox.module.exports.onUnload();assert.equal(stopped,1);assert.deepEqual(removed,manifest.contributes.agentTools.map(t=>t.name));
   await assert.rejects(sandbox.module.exports.onRendererCall('next',{}),/not loaded/);
 });
@@ -300,8 +467,8 @@ test('sync renderer call resolves the session in the host and ignores renderer i
   const calls = [];
   const source = fs.readFileSync(path.join(root, manifest.main), 'utf8');
   const realRequire = createRequire(path.join(root, manifest.main));
-  const fakeService = { read() { return { status: 'read' }; }, search() { return { status: 'searched' }; }, remember() { return { status: 'skipped' }; }, update() { return { status: 'updated' }; },
-    delete() { return { status: 'deleted' }; }, reportOutdated() { return { status: 'reported' }; },
+  const fakeService = { read() { return { status: 'read' }; }, search() { return { status: 'searched' }; }, remember() { return { status: 'skipped' }; }, deprecate() { return { status: 'deprecated' }; },
+    revoke() { return { status: 'revoked' }; }, reportOutdated() { return { status: 'reported' }; },
     renderer(method, args) { calls.push({ method, args }); return { status: 'synced' }; }, stop() { return Promise.resolve(); } };
   const state = { active: { sessionId: 'real-session', projectPath: 'd:/a', source: 'desktop' } };
   const sandbox = { module: { exports: {} }, require: name => name === './memory-service.js' ? { createService: () => fakeService } : realRequire(name),
@@ -320,7 +487,7 @@ test('outdated card exposes only inspect and ignore, never delete or save',async
   const r=await rendererHarness(async(method,args)=>{assert.equal(method,'outdated');return{...warning,items:warning.items.map(i=>({...i,state:args.action==='dismiss'?'dismissed':'pending'}))};});
   try{
     const p=props(warning);let tree=r.render(p,'report_outdated_memory');await tick();tree=r.render(p,'report_outdated_memory');
-    assert.match(text(tree),/疑似过时/);assert.match(text(tree),/未修改原生记忆/);assert.match(text(tree),/依据（模型提供/);
+    assert.match(text(tree),/疑似过时/);assert.match(text(tree),/仅供核对.*是否弃用/);assert.match(text(tree),/依据（模型提供/);
     assert.deepEqual(nodes(tree,'button').map(n=>text(n)),['打开记忆并定位','本次忽略']);assert.equal(nodes(tree,'input').length,0);
     await nodes(tree,'button').find(n=>text(n)==='本次忽略').props.onClick();tree=r.render(p,'report_outdated_memory');
     assert.match(text(tree),/本次已忽略/);assert.equal(nodes(tree,'button').length,0);assert.ok(r.calls.every(c=>['connect','next','outdated'].includes(c.method)));

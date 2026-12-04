@@ -17,7 +17,7 @@ let launchError;chrome.on('error',e=>{launchError=e;});const delay=ms=>new Promi
   await call('Page.navigate',{url:pathToFileURL(path.join(__dirname,'docked-browser.html')).href+'?theme='+theme});
   let ready=false;for(let i=0;i<200;i++){if(await evaluate('typeof window.runBrowserTests === "function"')){ready=true;break;}await delay(30);}assert.ok(ready,'Fixture did not load: '+JSON.stringify(await evaluate('document.getElementById("results").textContent')));
   const result=await evaluate('window.runBrowserTests()');assert.equal(result.failed,0,JSON.stringify({width,height,theme,...result}));cases.push({width,height,theme,...result});
-  if(process.env.KNOWSTACK_SCREENSHOT_DIR){for(const state of ['list','empty']){if(state==='empty')await evaluate('window.previewEmpty()');const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(process.env.KNOWSTACK_SCREENSHOT_DIR,`docked-${width}-${height}-${theme}-${state}.png`),Buffer.from(shot.data,'base64'));}}
+ if(process.env.KNOWSTACK_SCREENSHOT_DIR){for(const state of ['list','stats','empty']){if(state==='stats')await evaluate('window.previewStats()');if(state==='empty')await evaluate('window.previewMemory(); window.previewEmpty()');const shot=await call('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});fs.writeFileSync(path.join(process.env.KNOWSTACK_SCREENSHOT_DIR,`docked-${width}-${height}-${theme}-${state}.png`),Buffer.from(shot.data,'base64'));}}
  }
  assert.deepEqual(errors,[]);console.log(JSON.stringify({passed:cases.reduce((n,c)=>n+c.passed,0),failed:0,cases},null,2));await call('Browser.close');ws.close();
 })().catch(e=>{console.error(e);ws?.close();chrome.kill();process.exitCode=1;});

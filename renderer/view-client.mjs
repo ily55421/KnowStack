@@ -4,7 +4,7 @@ export function createViewClient(bridge, { schedule = setInterval, unschedule = 
   let stopped = false, selection = null, version = 0, pending = null, contextPending = null, changing = false, cached = null, contextError = 'PANEL_CONTEXT_CHANGING';
   let generation = 0, requestedKey = '', unsubscribeActivation;
   const identity = value => JSON.stringify([value?.sessionId ?? '', normalizePath(value?.projectPath) ?? '']);
-  let mode = { autoSave: false, autoDelete: false, loaded: false, busy: false, error: '' };
+  let mode = { autoSave: false, autoDelete: false, autoDeprecate: false, loaded: false, busy: false, error: '' };
   const contexts = new Set(), modes = new Set();
   // 宿主 invoke 没有取消接口：超时只让面板回到可重试状态，不声称底层调用已终止。
   const invoke = (channel, args) => {
@@ -22,7 +22,7 @@ export function createViewClient(bridge, { schedule = setInterval, unschedule = 
     return Promise.race([started, deadline]).finally(() => clearTimeout(timer));
   };
   const publishMode = patch => { if (!stopped) { mode = {...mode,...patch}; for (const fn of modes) fn(mode); } };
-  const same = s => !!selection && s?.sessionId === selection.sessionId && s?.contextVersion === selection.contextVersion;
+  const same = s => !!selection && identity(selection) === requestedKey && s?.sessionId === selection.sessionId && s?.contextVersion === selection.contextVersion;
   const refresh = () => {
     if (pending) return pending;
     const epoch = generation;
@@ -35,7 +35,7 @@ export function createViewClient(bridge, { schedule = setInterval, unschedule = 
         requestedKey = identity(next);
         if (next.sessionId !== selection?.sessionId || normalizePath(next.projectPath) !== selection?.projectPath || next.storageKey !== selection?.storageKey) {
           selection = Object.freeze({ sessionId: next.sessionId, projectPath: normalizePath(next.projectPath), storageKey: next.storageKey, backend: next.backend, contextVersion: ++version });
-          contextError = ''; cached = null; publishMode({loaded:false,error:''}); for (const fn of contexts) fn();
+          contextError = ''; cached = null; publishMode({loaded:false,autoDeprecate:false,error:''}); for (const fn of contexts) fn();
         }
         return selection;
     })();
@@ -46,7 +46,7 @@ export function createViewClient(bridge, { schedule = setInterval, unschedule = 
         if (!changing) {
           try {
             const value = await invoke('memory.mode',{action:'get',sessionId:selected.sessionId});
-            if (epoch === generation && same(selected)) publishMode({...value,loaded:true,error:''});
+            if (epoch === generation && same(selected)) publishMode({...value,autoDeprecate:value?.autoDeprecate === true,loaded:true,error:''});
           } catch {
             if (epoch === generation && same(selected)) publishMode({loaded:false,error:'无法读取项目开关，请刷新核对。'});
           }
@@ -68,31 +68,39 @@ export function createViewClient(bridge, { schedule = setInterval, unschedule = 
     return { ...result, stamp: result.readToken, sessionId: selected.sessionId };
   };
   const context = { get, async ready(){void refresh();await contextPending.catch(()=>{});return get();}, subscribe(fn){contexts.add(fn);return()=>contexts.delete(fn);} };
+  const write = async (basis, payload, expected, options) => {
+    if (!same(options.selection) || basis.sessionId !== options.selection.sessionId || !options.isCurrent?.()) return {status:'failed',errorCode:'PANEL_CONTEXT_CHANGED'};
+    try {
+      const result = await invoke('memory.editor', {...payload,sessionId:basis.sessionId,readToken:basis.readToken});
+      if (!result?.status) throw fail('INVALID_MEMORY');
+      if (result.status !== expected) return result;
+      const after = await read(options.selection);
+      if (after.project.key !== basis.project.key || after.project.path !== basis.project.path) throw fail('PANEL_CONTEXT_CHANGED');
+      return {status:expected === 'replaced' ? 'saved' : expected,basis:after};
+    } catch (error) { return {status:'unverified',errorCode:error?.code === 'PANEL_CONTEXT_CHANGED' ? error.code : 'HOST_CALL_FAILED'}; }
+  };
   const access = {
     async current(selected) { if (!same(selected)) throw fail('PANEL_CONTEXT_CHANGED'); cached = await read(selected); return {projects:[cached.project],project:cached.project}; },
     async projects(){const selected=get();cached=await read(selected);return[cached.project];},
     async read(project){if(!cached||cached.project.key!==project.key)throw fail('PANEL_CONTEXT_CHANGED');return cached;},
-    async save(basis, entries, options = {}) {
-      if (!same(options.selection) || !options.isCurrent?.()) return {status:'failed',errorCode:'PANEL_CONTEXT_CHANGED'};
-      let attempted=false;
-      try {
-        attempted=true;
-        const result=await invoke('memory.editor',{action:'save',sessionId:basis.sessionId,readToken:basis.readToken,entries});
-        if(result.status!=='replaced')return result;
-        const after=await read(options.selection);
-        return {status:'saved',basis:after};
-      } catch { return {status:attempted?'unverified':'failed',errorCode:'HOST_CALL_FAILED'}; }
+    save(basis, entries, options = {}) {
+      return write(basis, {action:'save',entries,deletedIds:options.deletedIds ?? []}, 'replaced', options);
+    },
+    govern(basis, action, memoryId, options = {}) {
+      if (!['deprecate','restore'].includes(action)) return Promise.resolve({status:'failed',errorCode:'MEMORY_STATUS_INVALID'});
+      return write(basis, {action,memoryId}, action === 'deprecate' ? 'deprecated' : 'restored', options);
     },
   };
   const modeController = {
     getState:()=>mode,
     subscribe(fn){modes.add(fn);fn(mode);return()=>modes.delete(fn);},
     async set(key,value) {
-      if(stopped||changing||!mode.loaded||!['autoSave','autoDelete'].includes(key)||typeof value!=='boolean')return;
-      const selected=get();changing=true;publishMode({busy:true,error:''});
+      if(stopped||changing||!mode.loaded||!['autoSave','autoDelete','autoDeprecate'].includes(key)||typeof value!=='boolean')return;
+      const selected=get();if(!same(selected))return;
+      changing=true;publishMode({busy:true,error:''});
       try {
         const result=await invoke('memory.mode',{action:'set',sessionId:selected.sessionId,[key]:value});
-        if(same(selected))publishMode({...result,loaded:true});
+        if(same(selected))publishMode({...result,autoDeprecate:result?.autoDeprecate === true,loaded:true});
       } catch { if(same(selected))publishMode({loaded:false,error:'开关未确认保存，请刷新核对。'}); }
       finally{changing=false;publishMode({busy:false});}
     },

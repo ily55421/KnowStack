@@ -3,7 +3,8 @@ import { callHost, HOST_CODES } from './host-call.mjs';
 import { MAX_ENTRIES, cleanEntries, entryIssues } from '../memory-rules.mjs';
 
 const fail = code => Object.assign(new Error(code), { code });
-const copy = entries => entries.map(({ id, title, content }) => ({ id, title, content }));
+const copy = entries => entries.map(entry => ({ ...entry }));
+const legacyCurrent = entry => [undefined, null, 'unverified', 'confirmed'].includes(entry.governance?.status);
 export const MEMORY_ERRORS = {
   BACKEND_CHANGED: '记忆后端已变化，草稿已保留。请重新读取当前后端后再编辑。',
   PROJECT_MEMBERSHIP_CHANGED: '项目组或 Scope 绑定已变化，请重新读取。',
@@ -42,6 +43,13 @@ export const MEMORY_ERRORS = {
   JSON_FILE_READ_FAILED: '读取 .knowstack/memory.json 失败，未把文件当作空记忆。请检查文件与授权后重新读取。',
   JSON_FILE_INVALID: '.knowstack/memory.json 内容无效，已停止读写以免覆盖。请修复或恢复该文件。',
   JSON_FILE_UNAVAILABLE: '插件缺少 .knowstack 目录的读写授权，请重新授权后重载插件。',
+  JSON_FILE_CONFLICT: '记忆文件已变化，请重新读取后再操作。',
+  MEMORY_TARGET_CHANGED: '目标记忆已变化，请重新读取后再操作。',
+  MEMORY_STATUS_INVALID: '此记忆的当前状态不支持该操作。',
+  MEMORY_REPLACEMENT_CONFLICT: '仍有同主题或内容冲突的当前记忆。请先处理现行结论，再恢复这条记忆。',
+  MEMORY_REVOKED: '这条记忆受撤回记录保护。',
+  MEMORY_DEPRECATED: '已弃用的正文只能通过恢复操作重新生效。',
+  MEMORY_REVISION_LIMIT: '这条记忆的修订历史已达到上限。',
   PREVIOUS_WRITE_UNVERIFIED_JSON: '此前写入结果待确认，已停止后续写入。请核对 .knowstack/memory.json。',
   REMINDER_CHANGED: '提醒对应的记忆或项目已变化，请关闭此窗口并重新检查。未定位或修改其他条目。',
   UNLOADED: '插件已卸载，请重新打开。',
@@ -166,10 +174,10 @@ function memoryMessage(error) {
   return (MEMORY_ERRORS[code] ?? MEMORY_ERRORS.HOST_CALL_FAILED) + ((HOST_CODES.has(code) || step) ? ` [${HOST_CODES.has(code) ? code : 'HOST_CALL_FAILED'}${step ? ` · ${step}` : ''}]` : '');
 }
 export function createMemoryEditor(access, { context, reminder } = {}) {
-  let state = { projects: [], projectKey: '', entries: [], loaded: false, busy: false, dirty: false, needsRefresh: false, error: '', message: '', following: !!context, pinned: !!reminder, highlightId: reminder?.memory?.id, listVersion: 0, changedIds: [], invalidCount: 0 };
+  let state = { projects: [], projectKey: '', entries: [], recallIds: [], governance: {}, canGovern: false, loaded: false, busy: false, dirty: false, needsRefresh: false, error: '', message: '', following: !!context, pinned: !!reminder, highlightId: reminder?.memory?.id, listVersion: 0, changedIds: [], invalidCount: 0 };
   let basis = null; let selection = null; let stopped = false; let pendingFollow = false; let checkedReminder = false;
-  let baseline = new Map(), indices = new Map();
-  const changed = new Set(), invalid = new Map();
+  let baseline = new Map(), indices = new Map(), recall = new Set();
+  const changed = new Set(), invalid = new Map(), deleted = new Set();
   const listeners = new Set();
   const publish = patch => { if (stopped) return; state = { ...state, changedIds: [], ...patch }; for (const listener of listeners) listener(state); };
   const validate = entry => {
@@ -179,15 +187,24 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
   const reset = entries => {
     baseline = new Map((basis?.entries ?? []).map(entry => [entry.id, entry]));
     indices = new Map(entries.map((entry, i) => [entry.id, i]));
-    changed.clear(); invalid.clear();
+    changed.clear(); invalid.clear(); deleted.clear();
     for (const entry of entries) validate(entry);
     return { listVersion: state.listVersion + 1, invalidCount: invalid.size, changedIds: [] };
+  };
+  const snapshotState = next => {
+    basis = next;
+    const entries = copy(next?.entries ?? []);
+    const recallIds = Array.isArray(next?.recallIds) ? [...next.recallIds] : entries.filter(legacyCurrent).map(entry => entry.id);
+    recall = new Set(recallIds);
+    const governance = Object.fromEntries(entries.filter(entry => entry.governance).map(entry => [entry.id, entry.governance]));
+    const canGovern = typeof access.govern === 'function' && (next?.backend === undefined || next.backend === 'json-file');
+    return { entries, recallIds, governance, canGovern, dirty: false, needsRefresh: false, ...reset(entries) };
   };
   const isCurrent = selected => {
     if (!context) return true;
     try {
       const current = context.get();
-      return !!selected && current.projectPath === selected.projectPath &&
+      return !!selected && current.projectPath === selected.projectPath && current.sessionId === selected.sessionId &&
         (selected.contextVersion === undefined || current.contextVersion === selected.contextVersion);
     } catch { return false; }
   };
@@ -217,15 +234,15 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
       if (!isCurrent(selected)) throw fail('PANEL_CONTEXT_CHANGED');
       if (reminder && !checkedReminder) {
         const entry = next?.entries.find(e => e.id === reminder.memory.id);
-        if (target?.key !== reminder.projectKey || !entry || entry.title !== reminder.memory.title || entry.content !== reminder.memory.content) throw fail('REMINDER_CHANGED');
+        if (target?.key !== reminder.projectKey || !entry || entry.title !== reminder.memory.title || entry.content !== reminder.memory.content ||
+            !(Array.isArray(next.recallIds) ? next.recallIds.includes(entry.id) : legacyCurrent(entry))) throw fail('REMINDER_CHANGED');
         checkedReminder = true;
       }
-      basis = next; selection = selected;
-      const entries = copy(next?.entries ?? []);
-      publish({ projects, projectKey: target?.key ?? '', entries, loaded: true, dirty: false, needsRefresh: false, ...reset(entries) });
+      selection = selected;
+      publish({ projects, projectKey: target?.key ?? '', loaded: true, ...snapshotState(next) });
       retryIndex = 0; cancelRetry();
     } catch (error) {
-      const cleared = context && !state.dirty && !isCurrent(selection) ? { loaded: false, entries: [], projectKey: '', listVersion: state.listVersion + 1 } : {};
+      const cleared = context && !state.dirty && !isCurrent(selection) ? { loaded: false, projectKey: '', ...snapshotState(null) } : {};
       publish({ ...cleared, error: memoryMessage(error), needsRefresh: true });
       scheduleRetry();
     } finally {
@@ -241,7 +258,8 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
     else { retryIndex = 0; void load(); }
   }
   const unsubscribeContext = context?.subscribe(follow);
-  const editable = () => !stopped && !state.busy && state.loaded && !!basis;
+  const editable = () => !stopped && !state.busy && state.loaded && !state.needsRefresh && !!basis;
+  const writeOptions = () => ({ selection, isCurrent: () => !stopped && isCurrent(selection) });
   const edit = (entries, ids, structure = false) => {
     if (structure) indices = new Map(entries.map((entry, i) => [entry.id, i]));
     for (const id of ids) {
@@ -250,8 +268,9 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
       if ((!entry && !old) || (entry && old && entry.title === old.title && entry.content === old.content)) changed.delete(id);
       else changed.add(id);
     }
-    publish({ entries, dirty: changed.size > 0, invalidCount: invalid.size, changedIds: ids,
-      listVersion: state.listVersion + (structure ? 1 : 0), message: '', error: state.needsRefresh ? state.error : '' });
+    publish({ entries, recallIds: structure ? entries.filter(entry => !baseline.has(entry.id) || recall.has(entry.id)).map(entry => entry.id) : state.recallIds,
+      dirty: changed.size > 0, invalidCount: invalid.size, changedIds: ids,
+      listVersion: state.listVersion + (structure ? 1 : 0), message: '', error: '' });
   };
   return {
     getState: () => state,
@@ -266,13 +285,37 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
     update(id, field, value) {
       if (!editable() || !['title', 'content'].includes(field) || typeof value !== 'string' || !indices.has(id)) return;
       const index = indices.get(id), previous = state.entries[index];
+      if (baseline.has(id) && !recall.has(id)) return;
       if (previous[field] === value) return;
       const entries = state.entries.slice(); entries[index] = { ...previous, [field]: value };
       edit(entries, [id]);
     },
     remove(id) {
-      if (!editable() || !indices.has(id)) return;
+      if (!editable() || !indices.has(id) || !isCurrent(selection)) return;
+      if (baseline.has(id)) deleted.add(id);
       edit(state.entries.filter(entry => entry.id !== id), [id], true);
+    },
+    async govern(action, id) {
+      if (!editable() || state.dirty || !state.canGovern || !isCurrent(selection) || !indices.has(id)) return;
+      const entry = state.entries[indices.get(id)];
+      if (!(action === 'deprecate' && recall.has(id) || action === 'restore' && entry.governance?.status === 'deprecated')) return;
+      const expected = action === 'restore' ? 'restored' : 'deprecated';
+      publish({ busy: true, error: '', message: '' });
+      try {
+        const result = await access.govern(basis, action, id, writeOptions());
+        if (result.status === expected && result.basis) {
+          publish({ ...snapshotState(result.basis), message: action === 'restore' ? '已恢复记忆 · 回读验证成功' : '已弃用记忆 · 回读验证成功' });
+        } else {
+          const uncertain = result.status === 'unverified';
+          publish({ error: `${memoryMessage({ code:result.errorCode, step:result.errorStep })}${uncertain ? ' 操作结果待确认，请重新读取并核对。' : ''}`,
+            needsRefresh: true });
+        }
+      } catch (error) {
+        publish({ error: error?.code ? memoryMessage(error) : '操作结果待确认，请重新读取并核对。', needsRefresh: true });
+      } finally {
+        publish({ busy: false });
+        if (pendingFollow) { pendingFollow = false; follow(); }
+      }
     },
     async save() {
       if (!editable() || !state.dirty || state.needsRefresh) return;
@@ -280,8 +323,9 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
       if (!isCurrent(selection)) { follow(); return; }
       publish({ busy: true, error: '', message: '' });
       try {
-        const options = context ? { selection, isCurrent: () => !stopped && isCurrent(selection) } : {};
-        let result = await access.save(basis, state.entries, options);
+        const options = { ...writeOptions(), deletedIds: [...deleted] };
+        const saveEntries = state.entries.map(({ id, title, content }) => ({ id, title, content }));
+        let result = await access.save(basis, saveEntries, options);
         // 只有明确的写前拒绝才换凭证；相同修订与原文都核对成功后最多继续一次。
         if (result.status === 'failed' && ['READ_TOKEN_EXPIRED', 'STALE_BASIS'].includes(result.errorCode)) {
           const target = context ? (await access.current(selection)).project : basis.project;
@@ -289,13 +333,11 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
           const fresh = await access.read(target);
           if ((fresh.revision ?? fresh.stamp) === (basis.revision ?? basis.stamp) && entryStamp(fresh.entries) === entryStamp(basis.entries)) {
             basis = fresh;
-            result = await access.save(basis, state.entries, options);
+            result = await access.save(basis, saveEntries, options);
           }
         }
         if (result.status === 'saved') {
-          basis = result.basis;
-          const entries = copy(basis.entries);
-          publish({ entries, dirty: false, ...reset(entries), message: '已保存记忆 · 回读验证成功' });
+          publish({ ...snapshotState(result.basis), message: '已保存记忆 · 回读验证成功' });
         } else publish({ error: `${memoryMessage({code:result.errorCode,step:result.errorStep})}${result.status === 'unverified' ? ' 保存可能已发生，结果待确认。' : ''}`, needsRefresh: !['INVALID_ENTRIES', 'MEMORY_CAPACITY_EXCEEDED'].includes(result.errorCode) });
       } catch (error) { publish({ error: error?.code ? memoryMessage(error) : '保存结果待确认，请重新读取并核对，不要重复提交。', needsRefresh: true }); }
       finally {

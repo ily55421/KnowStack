@@ -11,7 +11,8 @@ import {installSettingsEntry,SETTINGS_CSS} from '../renderer/settings-ui.mjs';
 const style=document.createElement('style');style.textContent=SETTINGS_CSS;document.head.append(style);
 const sample=[{name:'KnowStack',roots:[{path:'D:/Projects/KnowStack'}]},{name:'泥石流数值模拟',roots:[{path:'D:/Research/DebrisFlow'}]},{name:'论文写作',roots:[{path:'D:/Research/Manuscript'}]}];
 let groups=structuredClone(sample),autoSave=true,autoDelete=false,modes={'d:/research/manuscript':false},deleteModes={},projects=[],failSave=false,failScan=false,nativeSettingsOpened=0,nativeConcurrency=2,nativeReadTimeout=30000;
-const view=()=>({autoSave,autoDelete,projects:projects.map(p=>({...p,autoSave:modes[p.path],autoDelete:deleteModes[p.path]}))});
+const deprecateModes={};
+const view=()=>({autoSave,autoDelete,projects:projects.map(p=>({...p,autoSave:modes[p.path],autoDelete:deleteModes[p.path],autoDeprecate:deprecateModes[p.path]??false}))});
 const backendView=()=>({backend:'native',configuredBackend:'native',route:'native',fallbackReason:null,nativeConcurrency,nativeReadTimeout});
 const bridge={channels:{invoke:{projectGroupList:'groups'}},invoke:async()=>{if(failScan)throw Error('offline');return{ok:true,data:{groups:structuredClone(groups)}};}};
 const controller=createProjectController({bridge,call:async(method,args)=>{
@@ -40,6 +41,7 @@ const controller=createProjectController({bridge,call:async(method,args)=>{
       if(args.autoSave!==undefined)modes[path]=args.autoSave;
       if(args.autoDelete!==undefined)deleteModes[path]=args.autoDelete;
     }
+    if(args.autoDeprecate!==undefined)deprecateModes[p.path]=args.autoDeprecate;
   }
  }
  return view();
@@ -57,13 +59,14 @@ window.runBrowserTests=async()=>{
  try{
   await controller.refresh();close();
   await run('当前宿主 controls 容器打开项目列表，更多菜单不被拦截',async()=>{const button=document.getElementById('settings');const actions=button.parentElement;actions.className='plugins-row-controls';const more=actions.querySelector('[aria-haspopup]');let menus=0;more.addEventListener('click',()=>menus++,{once:true});more.click();check(menus===1&&!document.querySelector('[role=dialog]'),'menu intercepted');button.click();check(document.querySelectorAll('.ks-project').length===3,'current host project list absent');check(nativeSettingsOpened===0,'current host opened native settings');close();actions.className='plugins-row-actions';});
-  await run('插件页设置按钮打开专用弹窗，不打开原生表单',async()=>{document.getElementById('settings').focus();document.getElementById('settings').click();check(document.querySelector('[role=dialog]'),'dialog absent');check(nativeSettingsOpened===0,'native form was opened');check(document.querySelectorAll('[role=switch]').length===8,'wrong switch count');check(!document.querySelector('textarea'),'raw textarea present');const nativeInputs=[...document.querySelectorAll('input[type=number]')];check(nativeInputs.length===2,'wrong native scheduling number input count');check(nativeInputs[0].value==='2'&&nativeInputs[1].value==='30','wrong native scheduling defaults');});
+  await run('插件页设置按钮打开专用弹窗，不打开原生表单',async()=>{document.getElementById('settings').focus();document.getElementById('settings').click();check(document.querySelector('[role=dialog]'),'dialog absent');check(nativeSettingsOpened===0,'native form was opened');check(document.querySelectorAll('[role=switch]').length===11,'wrong switch count');check(!document.querySelector('textarea'),'raw textarea present');check(!document.querySelector('input[type=number]'),'legacy scheduling controls exposed');});
   await run('宿主零尺寸弹层内遮罩覆盖视口且开关可命中',async()=>{const layer=document.querySelector('[data-pi-layer]');const box=layer.getBoundingClientRect();check(box.width===0&&box.height===0,'fixture must match zero-size host');const backdrop=document.querySelector('.knowstack-settings-backdrop');const rect=backdrop.getBoundingClientRect();check(rect.width>=innerWidth&&rect.height>=innerHeight&&rect.x===0&&rect.y===0,'backdrop does not cover viewport '+JSON.stringify({width:rect.width,height:rect.height,innerWidth,innerHeight}));const button=document.querySelector('[data-ks-key="default"]');const b=button.getBoundingClientRect();check(document.elementFromPoint(b.x+b.width/2,b.y+b.height/2)?.closest('button')===button,'switch cannot receive pointer');});
   await run('项目名在左、开关在右，旧关闭值保留',async()=>{const row=[...document.querySelectorAll('.ks-project')].find(r=>r.textContent.includes('论文写作'));check(row.querySelector('[role=switch]').getAttribute('aria-checked')==='false','old choice lost');check(row.querySelector('.ks-copy').getBoundingClientRect().right<=row.querySelector('button').getBoundingClientRect().left,'layout overlap');});
   await run('点击开关后保存并显示成功，焦点保留',async()=>{
     const button=document.querySelector('[data-ks-key="default"]');button.focus();button.click();await wait();check(autoSave===false,'default not persisted');check(document.querySelector('.ks-status').textContent==='已保存','missing receipt');check(document.activeElement.dataset.ksKey==='default','focus lost');
     const delDefBtn=document.querySelector('[data-ks-key="default-delete"]');delDefBtn.focus();delDefBtn.click();await wait();check(autoDelete===true,'default autoDelete not persisted');check(document.activeElement.dataset.ksKey==='default-delete','focus lost');
   });
+  await run('模型弃用按项目授权，其他项目维持关闭',async()=>{const button=document.querySelector('[data-ks-key="d:/projects/knowstack:deprecate"]');button.click();await wait();check(deprecateModes['d:/projects/knowstack']===true,'deprecation not persisted');check(document.querySelector('[data-ks-key="d:/research/manuscript:deprecate"]').getAttribute('aria-checked')==='false','grant leaked');});
   await run('新增项目继承关闭默认值，删除项目移除行',async()=>{groups.push({name:'新项目',roots:[{path:'D:/New'}]});await controller.refresh();check(modes['d:/new']===false,'default not inherited');check(deleteModes['d:/new']===true,'default delete not inherited');groups=groups.filter(g=>g.name!=='新项目');await controller.refresh();check(!document.querySelector('.ks-list').textContent.includes('新项目'),'deleted row retained');});
   await run('失败不会假装保存；项目读取失败不清空列表',async()=>{
     failSave=true;const button=document.querySelector('[data-ks-key="d:/projects/knowstack"]');button.click();await wait();check(modes['d:/projects/knowstack']===true,'failed save changed data');check(document.querySelector('[role=alert]'),'missing failure');failSave=false;

@@ -12,7 +12,7 @@ export const OUTDATED_CSS = `
 .knowstack-outdated-final .knowstack-actions button:first-child{border-color:#b78320}.knowstack-outdated-final details summary{cursor:pointer;margin:6px 0}.knowstack-outdated-final .ko-safety{font-size:12px;margin:8px 0;opacity:.85}
 @media(max-width:480px){.knowstack-outdated-final{padding:12px}.knowstack-outdated-final .knowstack-head{gap:8px}}
 `;
-const ITEM_LABELS = { dismissed: '本次已忽略 · 未删除记忆', changed: '原文已变化 · 请重新检查', missing: '条目已不存在 · 此提醒已失效', unavailable: '提醒已失效 · 未执行删除' };
+const ITEM_LABELS = { dismissed: '本次已忽略', changed: '原记忆已变化 · 请重新检查', missing: '条目已退出召回 · 此提醒已失效', unavailable: '提醒已失效' };
 
 export function makeOutdatedCard(React, call, openEditor) {
   const h = React.createElement;
@@ -29,13 +29,13 @@ export function makeOutdatedCard(React, call, openEditor) {
       if (reportId && initial.sessionId === props.sessionId) {
         call('outdated', { reportId, sessionId: props.sessionId, action: 'get' }).then(value => {
           if (!cancelled) { setData(value); setVerified(!value.errorCode); }
-        }).catch(() => { if (!cancelled) setError('提醒已失效或连接不可用。请重新检查；未执行删除。'); });
+        }).catch(() => { if (!cancelled) setError('提醒已失效或连接不可用，请重新检查。'); });
       }
       return () => { cancelled = true; };
     }, [reportId, props.sessionId, props.toolStatus]);
     if (initial?.sessionId && initial.sessionId !== props.sessionId) return h('p', { role: 'alert' }, '提醒与当前会话不匹配，未读取或修改记忆。');
-    if (props.toolStatus === 'running') return h('p', { role: 'status' }, '知栈：正在核对疑似过时记忆，不会执行删除…');
-    if (props.toolStatus === 'error') return h('p', { role: 'alert' }, '提醒未能生成；未执行删除。');
+    if (props.toolStatus === 'running') return h('p', { role: 'status' }, '知栈：正在核对疑似过时记忆…');
+    if (props.toolStatus === 'error') return h('p', { role: 'alert' }, '提醒未能生成，请重新检查。');
     if (!data || data.status === 'skipped') return null;
     const act = async (action, memoryId) => {
       if (busy || !verified) return;
@@ -45,9 +45,9 @@ export function makeOutdatedCard(React, call, openEditor) {
         setData(value); setVerified(!value.errorCode);
         if (action === 'open' && value.target) await openEditor(value.target, async () => {
           try { const latest = await call('outdated', { reportId, sessionId: props.sessionId, action: 'get' }); setData(latest); setVerified(!latest.errorCode); }
-          catch { setError('提醒状态无法刷新；请核对原生记忆，未自动删除。'); }
+          catch { setError('提醒状态无法刷新，请核对项目记忆。'); }
         });
-      } catch { setError('无法打开或更新提醒。请先关闭已打开的记忆编辑器，再重试；未执行删除。'); }
+      } catch { setError('无法打开或更新提醒。请先关闭已打开的记忆编辑器，再重试。'); }
       finally { setBusy(false); }
     };
     const final = props.placement === 'final';
@@ -58,17 +58,17 @@ export function makeOutdatedCard(React, call, openEditor) {
       h('div', { className: 'knowstack-head' }, final ? h('span', { className: 'ko-icon', 'aria-hidden': true }, '⚠') : null,
         h('strong', null, final ? '知栈 · 过时记忆待检查' : '知栈 · 疑似过时'),
         h('span', { className: 'ko-badge', role: 'status' }, data.status === 'expired' ? '提醒已失效' : final && !verified ? '正在核对提醒' : '请用户核对')),
-      h('p', { className: 'ko-safety' }, '未修改原生记忆。请核对后自行决定是否删除；自动保存不授权删除。'),
+      h('p', { className: 'ko-safety' }, '此提醒仅供核对。请在项目记忆中决定是否弃用。'),
       ...(data.items ?? []).map(item => h('article', { className: 'knowstack-item', key: item.memoryId },
         h('strong', null, item.title || '未命名记忆'),
         final ? controls(item) : null,
         final ? h('details', null, h('summary', null, '查看原记忆'), h('p', { className: 'ko-original' }, item.content)) : h('p', { className: 'ko-original' }, item.content),
         h('p', null, '原因：', item.reason),
         final ? h('details', null, h('summary', null, '依据（模型提供，请核对）'), h('p', null, item.evidence)) : h('p', null, '依据（模型提供，请核对）：', item.evidence),
-        h('small', null, ITEM_LABELS[item.state] ?? '仅提醒 · 尚未删除'),
+        h('small', null, ITEM_LABELS[item.state] ?? '仅提醒 · 待处理'),
         final ? null : controls(item))),
       h('small', { className: 'ko-context' }, '提醒操作有效期 15 分钟，重载插件后失效；不建立第二套记忆库。'),
-      data.errorCode ? h('p', { role: 'alert' }, `提醒不可用：${data.errorCode}。请重新读取检查，未执行删除。`) : null,
+      data.errorCode ? h('p', { role: 'alert' }, `提醒不可用：${data.errorCode}。请重新读取检查。`) : null,
       error ? h('p', { role: 'alert' }, error) : null);
   };
 }

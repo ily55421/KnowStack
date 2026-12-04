@@ -102,8 +102,13 @@ test('settings reuse project rows and controls through unchanged state, live mod
   assert.equal(save.getAttribute('aria-label'), '<新项目名> 自动保存（d:/a）');
   assert.equal(save.getAttribute('aria-checked'), 'false'); assert.equal(del.getAttribute('aria-checked'), 'true');
   assert.equal(defaults.getAttribute('aria-checked'), 'false'); assert.equal(r.doc.created, created);
-  save.click(); del.click(); defaults.click();
-  assert.deepEqual(r.calls, [['project', 'd:/a', true, 'autoSave'], ['project', 'd:/a', false, 'autoDelete'], ['default', true, 'autoSave']]);
+  const deprecate = r.key('d:/a:deprecate');
+  assert.equal(deprecate.getAttribute('aria-checked'), 'false');
+  assert.match(deprecate.getAttribute('aria-label'), /允许模型弃用记忆/);
+  assert.match(del.getAttribute('aria-label'), /允许模型撤回记忆/);
+  assert.equal(r.key('default-deprecate'), undefined);
+  save.click(); deprecate.click(); del.click(); defaults.click();
+  assert.deepEqual(r.calls, [['project', 'd:/a', true, 'autoSave'], ['project', 'd:/a', true, 'autoDeprecate'], ['project', 'd:/a', false, 'autoDelete'], ['default', true, 'autoSave']]);
 });
 
 test('settings reconcile added, removed and reordered project paths without rebuilding retained rows', async t => {

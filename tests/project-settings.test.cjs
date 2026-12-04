@@ -28,7 +28,7 @@ test('startup initializes every project from the default without writing memory'
 test('new projects inherit the current default; existing choices survive scans and restarts', async () => {
   const r = rig({ projectModes: JSON.stringify({ 'D:\\Alpha/': false }), projectDeleteModes: '{"d:/alpha":true}' });
   await r.store.sync([alpha]);
-  assert.deepEqual(await r.store.mode(alpha.path), { autoSave: false, autoDelete: true });
+  assert.deepEqual(await r.store.mode(alpha.path), { autoSave: false, autoDelete: true, autoDeprecate: false });
   await r.store.setDefault(false); await r.store.setDeleteDefault(true);
   await r.store.sync([alpha, beta]);
   await r.store.patchMode(beta.path, { autoSave: true, autoDelete: false }, true);
@@ -46,7 +46,7 @@ test('deleted projects are pruned; re-added project receives the current default
   assert.deepEqual(JSON.parse(r.config.projectDeleteModes), { 'd:/beta': false });
   await assert.rejects(r.store.patchMode(alpha.path, { autoSave: false }, true), /unavailable/);
   await r.store.sync([alpha, beta]);
-  assert.deepEqual(await r.store.mode(alpha.path), { autoSave: true, autoDelete: false });
+  assert.deepEqual(await r.store.mode(alpha.path), { autoSave: true, autoDelete: false, autoDeprecate: false });
   await r.store.sync([]);
   assert.equal(r.config.projectModes, '{}');
   assert.equal(r.config.projectDeleteModes, '{}');
@@ -113,14 +113,26 @@ test('multi-folder migration prefers primary choice and card toggles keep all ro
   const view = await r.store.get();
   assert.equal(view.projects[0].autoSave, true);
   assert.equal(view.projects[0].autoDelete, false);
-  assert.deepEqual(await r.store.mode(alpha.path), { autoSave: true, autoDelete: false });
+  assert.deepEqual(await r.store.mode(alpha.path), { autoSave: true, autoDelete: false, autoDeprecate: false });
 });
 
 test('adding and removing roots preserves the project choice and cleans only removed paths', async () => {
   const r = rig(); await r.store.sync([alpha]); await r.store.patchMode(alpha.path, { autoSave: false, autoDelete: true });
   await r.store.sync([{ ...alpha, paths: ['D:/Alpha', 'D:/Library'] }]);
-  assert.deepEqual(await r.store.mode('D:/Library'), { autoSave: false, autoDelete: true });
+  assert.deepEqual(await r.store.mode('D:/Library'), { autoSave: false, autoDelete: true, autoDeprecate: false });
   await r.store.sync([alpha]);
   assert.deepEqual(JSON.parse(r.config.projectModes), { 'd:/alpha': false });
   assert.deepEqual(JSON.parse(r.config.projectDeleteModes), { 'd:/alpha': true });
+});
+
+test('弃用授权仅作用于选中的文件根，扫描和重启保留用户设置', async () => {
+  const r = rig({ autoDelete: true });
+  await r.store.sync([{ ...alpha, paths: [alpha.path, 'D:/Library'] }, beta]);
+  assert.equal((await r.store.mode(alpha.path)).autoDeprecate, false);
+  await r.store.patchMode(alpha.path, { autoDeprecate: true }, true);
+  await r.store.sync([{ ...alpha, paths: [alpha.path, 'D:/Library'] }, beta]);
+  assert.equal((await r.store.mode(alpha.path)).autoDeprecate, true);
+  assert.equal((await r.store.mode('D:/Library')).autoDeprecate, false);
+  assert.equal((await r.store.mode(beta.path)).autoDeprecate, false);
+  assert.equal((await rig(r.config).store.mode(alpha.path)).autoDeprecate, true);
 });

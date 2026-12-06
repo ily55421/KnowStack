@@ -240,3 +240,55 @@ test('backend route still refreshes when project scanning fails',async t=>{
   assert.equal(r.controller.getState().route,'auto','恢复后的路由必须覆盖旧降级状态');
   assert.match(r.controller.getState().error,/项目列表/);
 });
+
+test('惰性控制器无订阅及仅工具卡订阅时不扫描，最后一个设置订阅关闭后释放', async t => {
+  const {createProjectController}=await modules;
+  const {notifyRendererChange}=await import('../renderer/view-client.mjs');
+  const timers=new Map(),events=new Map(),calls=[];let scans=0,serial=0;
+  const controller=createProjectController({lazy:true,
+    bridge:{channels:{invoke:{projectGroupList:'groups'},event:{sessionsChanged:'changed'}},
+      async invoke(){scans++;return{ok:true,data:{groups:[alpha]}};},
+      on(name,fn){events.set(name,fn);return()=>events.delete(name);}},
+    schedule(fn,ms){const id=++serial;timers.set(id,{fn,ms});return id;},unschedule:id=>timers.delete(id),
+    async call(method,args){calls.push([method,args.action]);return method==='backend'?{backend:'json-file'}:{autoSave:true,projects:[{path:'d:/alpha',name:'甲项目',autoSave:true}]};},
+  });t.after(()=>controller.stop());
+  await tick();assert.equal(scans,0);assert.equal(timers.size,0);assert.equal(events.size,0);
+  const light=[];const stopCard=controller.subscribe(state=>light.push(state),{scan:false});
+  notifyRendererChange({kind:'settings'});await tick();
+  assert.equal(scans,0);assert.equal(timers.size,0);assert.equal(events.size,0);assert.equal(light.at(-1).modeVersion,1);
+  const closeA=controller.subscribe(()=>{}),closeB=controller.subscribe(()=>{});await tick();
+  assert.equal(scans,1);assert.equal(timers.size,1);assert.equal(events.size,1);assert.equal([...timers.values()][0].ms,15000);
+  const staleTick=[...timers.values()][0].fn,staleEvent=events.get('changed');
+  closeA();assert.equal(timers.size,1);closeB();closeB();assert.equal(timers.size,0);assert.equal(events.size,0);
+  staleTick();staleEvent();notifyRendererChange({kind:'settings'});await tick();
+  assert.equal(scans,1);assert.equal(calls.length,2,'无人订阅时不执行宿主扫描或后台调用');
+  const closeAgain=controller.subscribe(()=>{});await tick();assert.equal(scans,2);closeAgain();stopCard();
+  assert.equal(timers.size,0);assert.equal(events.size,0);
+});
+
+test('关闭设置后丢弃迟到扫描，不再同步项目；重开不复用旧扫描', async t => {
+  const {createProjectController}=await modules;
+  let release,scans=0;const calls=[];
+  const first=new Promise(resolve=>{release=resolve;});
+  const controller=createProjectController({lazy:true,
+    bridge:{channels:{invoke:{projectGroupList:'groups'}},invoke(){return++scans===1?first:Promise.resolve({ok:true,data:{groups:[beta]}});}},
+    schedule:()=>1,unschedule(){},
+    async call(method,args){calls.push([method,args]);return method==='backend'?{backend:'json-file'}:{projects:args.projects};},
+  });t.after(()=>controller.stop());
+  const close=controller.subscribe(()=>{});close();
+  const reopen=controller.subscribe(()=>{});await tick();
+  assert.equal(scans,2);assert.equal(controller.getState().projects[0].path,'d:/beta');
+  const count=calls.length;release({ok:true,data:{groups:[alpha]}});await tick();
+  assert.equal(calls.length,count);assert.equal(controller.getState().projects[0].path,'d:/beta');reopen();
+});
+
+test('惰性扫描失败保留项目且通过低频兜底恢复丢失事件', async t => {
+  const {createProjectController}=await modules;let fail=false,groups=[alpha],poll;
+  const controller=createProjectController({lazy:true,
+    bridge:{channels:{invoke:{projectGroupList:'groups'}},async invoke(){if(fail)throw Error('offline');return{ok:true,data:{groups}};}},
+    schedule(fn){poll=fn;return 1;},unschedule(){poll=null;},
+    async call(method,args){return method==='backend'?{backend:'json-file'}:{projects:args.projects??controller.getState().projects};},
+  });t.after(()=>controller.stop());const close=controller.subscribe(()=>{});await tick();
+  fail=true;poll();await tick();assert.equal(controller.getState().projects[0].path,'d:/alpha');assert.ok(controller.getState().error);
+  fail=false;groups=[beta];poll();await tick();assert.equal(controller.getState().projects[0].path,'d:/beta');assert.equal(controller.getState().error,'');close();
+});

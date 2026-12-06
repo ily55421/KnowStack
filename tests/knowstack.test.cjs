@@ -72,7 +72,7 @@ async function rig(t, options = {}) {
 }
 
 test('当前版本声明会话证据核验与独立撤回工具',()=>{
-  assert.equal(manifest.version,'0.9.25'); assert.equal(manifest.main,'main.js');
+  assert.equal(manifest.version,'0.9.26'); assert.equal(manifest.main,'main.js');
   assert.deepEqual(manifest.contributes.agentTools.map(t=>t.name),['read_memory','search_memory','remember','report_outdated_memory','deprecate_memory','revoke_memory']);
   const replacement = manifest.contributes.agentTools.find(tool=>tool.name==='deprecate_memory').schema.properties.replacement.properties;
   assert.equal(replacement.title.maxLength,24);assert.equal(replacement.content.maxLength,300);
@@ -358,7 +358,7 @@ test('receipt unwrap supports SDK details and text envelopes without claiming su
   assert.equal(unwrapResult({content:[{type:'text',text:JSON.stringify({status:'awaiting_review'})}]}).status,'awaiting_review');
   assert.equal(unwrapResult({details:{status:'saved'}}).status,'saved');
   assert.equal(unwrapResult({content:[{type:'text',text:'not json'}]}),null);
-  assert.match(STATUS_LABELS.unverified,/不要重试/);
+  assert.match(STATUS_LABELS.unverified,/不要(?:重试|重复提交)/);
 });
 
 test('ordinary chat ownership resolves over the fixed renderer channel without plugin-owned session SDK', async t => {

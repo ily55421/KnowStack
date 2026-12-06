@@ -2,6 +2,7 @@
 // JSON 文件后端：项目自己的 .knowstack/memory.json 是 JSON 唯一权威存储。
 const crypto = require('node:crypto');
 const { isDeepStrictEqual } = require('node:util');
+const { createFileExecutor } = require('./file-executor.js');
 const {
   SCHEMA_VERSION, MAX_HISTORY, MAX_FILE_BYTES, initialGovernance, reviseGovernance, snapshot,
   transitionGovernance, revokeGovernance, sanitizeGovernance, isCurrentMemory, deprecateGovernance, restoreGovernance,
@@ -31,6 +32,7 @@ function emptyDocument(projectPath) {
 function sanitizeDocument(parsed, projectPath) {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw failure('JSON_FILE_INVALID', 'memory.json 根节点必须是对象');
   if (!Array.isArray(parsed.entries)) throw failure('JSON_FILE_INVALID', 'memory.json 缺少 entries 数组');
+  if (parsed.entries.length > MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
   const sourceVersion = Number.isInteger(parsed.schemaVersion) ? parsed.schemaVersion : 1;
   if (![1, 2, SCHEMA_VERSION].includes(sourceVersion)) throw failure('JSON_FILE_INVALID', `不支持的 memory.json schemaVersion: ${sourceVersion}`);
   const seen = new Set();
@@ -54,30 +56,74 @@ function sanitizeDocument(parsed, projectPath) {
     updatedAt: typeof parsed.updatedAt === 'string' ? parsed.updatedAt : new Date(0).toISOString(), entries };
 }
 
-function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
+function createJsonFileBackend({ readText, writeText, stat, now = Date.now, timeoutMs = 30000, queueTimeoutMs = 30000, maxPendingIo = 4, maxCacheBytes = 32 * 1024 * 1024 } = {}) {
   const available = typeof readText === 'function' && typeof writeText === 'function';
-  const tails = new Map();
-  const stamps = new Map();
-  const healthCache = new Map();
+  const executor = createFileExecutor({ timeoutMs, queueTimeoutMs, maxPendingIo });
+  const healthCache = new Map(), cache = new Map(), inflightReads = new Map();
+  const documentStamps = new WeakMap(), documentBytes = new WeakMap(), readResults = new WeakMap();
+  let cacheBytes = 0, cacheHits = 0, parses = 0;
+  const digest = value => crypto.createHash('sha256').update(value, 'utf8').digest('hex');
+  const freeze = value => {
+    if (value && typeof value === 'object' && !Object.isFrozen(value)) { for (const item of Object.values(value)) freeze(item); Object.freeze(value); }
+    return value;
+  };
+  const mutable = document => {
+    if (!executor.writing()) return document;
+    const cloned = structuredClone(document);
+    documentStamps.set(cloned, stampFor('', document));
+    return cloned;
+  };
+  function rememberDocument(projectPath, rawHash, document) {
+    const encoded = JSON.stringify(document), bytes = Buffer.byteLength(encoded, 'utf8') * 2;
+    documentStamps.set(document, `${document.revision}:${document.updatedAt}:${digest(encoded)}`);
+    documentBytes.set(document, bytes);
+    freeze(document);
+    const key = pathKey(projectPath), old = cache.get(key);
+    if (old) { cacheBytes -= old.bytes; cache.delete(key); }
+    if (bytes <= maxCacheBytes) {
+      while (cache.size && (cacheBytes + bytes > maxCacheBytes || cache.size >= 16)) {
+        const oldest = cache.keys().next().value; cacheBytes -= cache.get(oldest).bytes; cache.delete(oldest);
+      }
+      cache.set(key, { rawHash, document, bytes }); cacheBytes += bytes;
+    }
+    return document;
+  }
   function bindingOf(projectPath) {
     const identity = pathKey(projectPath);
     return { kind: 'json-file', identity, file: memoryPath(projectPath) };
   }
   function stampFor(_projectPath, document) {
-    return `${Number.isInteger(document?.revision) ? document.revision : 0}:${document?.updatedAt || ''}`;
+    return documentStamps.get(document) ?? `${document.revision}:${document.updatedAt}:${digest(JSON.stringify(document))}`;
   }
   async function load(projectPath) {
+    executor.check();
     if (!available) throw failure('JSON_FILE_UNAVAILABLE', '插件缺少读取/写入 .knowstack/memory.json 的文件授权');
     const file = joinPath(projectPath);
     let raw;
-    try { raw = await readText(file); }
-    catch (error) {
+    try {
+      if (typeof stat === 'function') {
+        const metadata = await executor.io('file_read', () => stat(file));
+        if ((metadata?.size ?? metadata?.bytes ?? 0) > MAX_FILE_BYTES) throw failure('MEMORY_STORAGE_LIMIT', 'memory.json 超过读取字节预算');
+      }
+      raw = await executor.io('file_read', () => {
+        // 写前检查必须在获得文件车道后重新取样，不能加入早于前次提交的只读快照。
+        if (executor.writing()) return readText(file);
+        let pending = inflightReads.get(file);
+        if (!pending) {
+          pending = Promise.resolve().then(() => readText(file)); inflightReads.set(file, pending);
+          const clear = () => { if (inflightReads.get(file) === pending) inflightReads.delete(file); };
+          void pending.then(clear, clear);
+        }
+        return pending;
+      });
+    } catch (error) {
       const message = String(error?.message || error || '');
       const code = String(error?.code || error?.errorCode || '');
+      if (/^(?:MEMORY_|PLUGIN_|JSON_FILE_(?:TIMEOUT|BUSY))/.test(code)) throw error;
       if (code === 'NOT_FOUND' || code === 'ENOENT' || /ENOENT|no such file|not exist|not found|找不到|不存在/i.test(message)) {
-        const document = emptyDocument(projectPath);
-        stamps.set(pathKey(projectPath), stampFor(projectPath, document));
-        return document;
+        const key = pathKey(projectPath), existing = cache.get(key);
+        if (existing?.rawHash === 'missing') return mutable(existing.document);
+        return mutable(rememberDocument(projectPath, 'missing', emptyDocument(projectPath)));
       }
       if (code === 'INVALID_ARGUMENT' || code === 'PERMISSION_DENIED' || code === 'UNSUPPORTED' ||
           /escapes the plugin's root|PERMISSION_DENIED|does not support remote/i.test(message)) {
@@ -85,20 +131,26 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
       }
       throw failure('JSON_FILE_READ_FAILED', `读取 ${file} 失败：${message}`);
     }
-    let parsed;
-    try { parsed = JSON.parse(raw); }
-    catch (error) { throw failure('JSON_FILE_INVALID', `${file} 不是合法 JSON：${error.message}`); }
-    const document = sanitizeDocument(parsed, projectPath);
-    stamps.set(pathKey(projectPath), stampFor(projectPath, document));
-    return document;
+    if (typeof raw !== 'string') throw failure('JSON_FILE_INVALID', 'memory.json 读取结果不是文本');
+    const bytes = Buffer.byteLength(raw, 'utf8');
+    if (bytes > MAX_FILE_BYTES) throw failure('MEMORY_STORAGE_LIMIT', 'memory.json 超过读取字节预算');
+    const rawHash = digest(raw), key = pathKey(projectPath), cached = cache.get(key);
+    if (cached?.rawHash === rawHash) {
+      cacheHits++; executor.options().record?.('parse_validate', 0, { bytes, entries: cached.document.entries.length, cacheHit: true });
+      cache.delete(key); cache.set(key, cached);
+      return mutable(cached.document);
+    }
+    const document = executor.measure('parse_validate', () => {
+      let parsed;
+      try { parsed = JSON.parse(raw); }
+      catch (error) { throw failure('JSON_FILE_INVALID', `${file} 不是合法 JSON：${error.message}`); }
+      parses++;
+      return rememberDocument(projectPath, rawHash, sanitizeDocument(parsed, projectPath));
+    }, { bytes, cacheHit: false });
+    return mutable(document);
   }
-  function serialize(projectPath, execute) {
-    const key = pathKey(projectPath);
-    const prior = tails.get(key) || Promise.resolve();
-    const pending = prior.then(execute, execute);
-    tails.set(key, pending.catch(() => {}));
-    return pending;
-  }
+  // 变更入口统一由 executor 按文件排队，内部不再叠加第二条无期限 Promise 链。
+  function serialize(_projectPath, execute) { executor.check(); return execute(); }
   async function persist(projectPath, document) {
     const file = joinPath(projectPath);
     if (!Array.isArray(document.entries) || document.entries.length > MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
@@ -113,23 +165,33 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
         ...(typeof entry.updatedAt === 'string' ? { updatedAt: entry.updatedAt } : {}), governance: sanitizeGovernance(entry.governance) })) };
     const serialized = `${JSON.stringify(next, null, 2)}\n`;
     if (Buffer.byteLength(serialized, 'utf8') > MAX_FILE_BYTES) throw failure('MEMORY_STORAGE_LIMIT', `memory.json 超过 ${MAX_FILE_BYTES} 字节预算`);
-    try { await writeText(file, serialized); }
-    catch (error) { throw Object.assign(failure('JSON_FILE_WRITE_FAILED', `写入 ${file} 失败：${String(error?.message || error)}`), { writeAttempted: true }); }
+    executor.check();
+    try { await executor.io('file_write', () => writeText(file, serialized)); }
+    catch (error) {
+      if (/^(?:MEMORY_|PLUGIN_|JSON_FILE_(?:TIMEOUT|BUSY))/.test(error?.code)) throw error;
+      throw Object.assign(failure('JSON_FILE_WRITE_FAILED', `写入 ${file} 失败：${String(error?.message || error)}`), { writeAttempted: true });
+    }
     try {
-      const verified = sanitizeDocument(JSON.parse(await readText(file)), projectPath);
+      const raw = await executor.io('read_back', () => readText(file));
+      if (typeof raw !== 'string' || Buffer.byteLength(raw, 'utf8') > MAX_FILE_BYTES) throw new Error('read-back over budget');
+      const verified = executor.measure('parse_validate', () => sanitizeDocument(JSON.parse(raw), projectPath));
       if (!isDeepStrictEqual(verified, next)) throw new Error('read-back mismatch');
     } catch (error) {
+      if (/^(?:MEMORY_|PLUGIN_|JSON_FILE_(?:TIMEOUT|BUSY))/.test(error?.code)) throw Object.assign(error, { writeAttempted: true });
       throw Object.assign(failure('JSON_FILE_READ_BACK_MISMATCH', `写入后回读 ${file} 失败：${String(error?.message || error)}`), { writeAttempted: true });
     }
-    stamps.set(pathKey(projectPath), stampFor(projectPath, next));
-    return next;
+    return rememberDocument(projectPath, digest(serialized), next);
   }
-  function assertStamp(projectPath, basis) {
+  function assertStamp(projectPath, basis, document) {
     const expected = basis?.stamp;
-    const actual = stamps.get(pathKey(projectPath));
-    if (typeof expected !== 'string' || !actual || expected !== actual) throw failure('JSON_FILE_CONFLICT', '记忆文件已被其他窗口修改，请重新读取后再写');
+    const actual = stampFor(projectPath, document);
+    if (typeof expected !== 'string' || expected !== actual) throw failure('JSON_FILE_CONFLICT', '记忆文件已被其他窗口修改，请重新读取后再写');
   }
-  async function runGuard(guard) { if (typeof guard === 'function') return guard(); }
+  async function runGuard(guard) {
+    executor.check();
+    const result = typeof guard === 'function' ? await guard() : undefined;
+    executor.check(); return result;
+  }
   const publicEntry = entry => ({ id: entry.id, title: entry.title, content: entry.content,
     ...(typeof entry.createdAt === 'string' ? { createdAt: entry.createdAt } : {}),
     ...(typeof entry.updatedAt === 'string' ? { updatedAt: entry.updatedAt } : {}), governance: sanitizeGovernance(entry.governance, true) });
@@ -166,10 +228,20 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     }
   }
   function toReadResult(projectPath, document) {
-    const binding = bindingOf(projectPath);
-    const allEntries = document.entries.map(publicEntry);
-    const entries = document.entries.filter(entry => isRecallable(document.entries, entry)).map(publicEntry);
-    return { status: 'read', scopeId: binding.identity, binding, entries, refs: {}, stamp: stampFor(projectPath, document), allEntries };
+    let result = readResults.get(document);
+    if (result) return result;
+    result = executor.measure('recall', () => {
+      const binding = bindingOf(projectPath);
+      const allEntries = document.entries;
+      const revokedTopics = new Set(allEntries.filter(entry => entry.governance?.status === 'revoked' &&
+        entry.governance.revokeScope === 'topic' && entry.governance.semanticKey).map(entry => entry.governance.semanticKey));
+      const entries = allEntries.filter(entry => isCurrentMemory(entry) && !revokedTopics.has(entry.governance?.semanticKey)).map(entry =>
+        entry.governance.history.some(item => item.status === 'deprecated')
+          ? freeze({ ...entry, governance: { ...entry.governance, history: entry.governance.history.filter(item => item.status !== 'deprecated') } }) : entry);
+      return freeze({ status: 'read', scopeId: binding.identity, binding, entries, refs: {},
+        stamp: stampFor(projectPath, document), allEntries, snapshotBytes: documentBytes.get(document) ?? 0 });
+    });
+    readResults.set(document, result); return result;
   }
   async function read(owner, pinned = null, options = {}) {
     await runGuard(options.guard);
@@ -199,7 +271,7 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     return serialize(projectPath, async () => {
       await runGuard(options.guard);
       const document = await load(projectPath);
-      assertStamp(projectPath, basis);
+      assertStamp(projectPath, basis, document);
       const created = new Map(); const pending = []; const skipped = [];
       const timestamp = new Date(now()).toISOString();
       for (const item of items) {
@@ -236,7 +308,7 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
       }
       const planned = pending.map(({ requiresReview, ...entry }) => ({ entry, requiresReview, conflictsWith: appendConflicts(document.entries, pending, entry) }));
       const mode = planned.length ? await runGuard(options.guard) : null;
-      if (planned.length) assertStamp(projectPath, basis);
+      if (planned.length) assertStamp(projectPath, basis, document);
       const autoSave = options.autoSave === true && (mode === undefined || mode?.autoSave === true);
       const needsReview = !autoSave || planned.some(({ entry, requiresReview, conflictsWith }) =>
         entry.governance.assertion !== 'explicit' || requiresReview || conflictsWith.length > 0);
@@ -257,7 +329,7 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     return serialize(projectPath, async () => {
       await runGuard(options.guard);
       const document = await load(projectPath);
-      assertStamp(projectPath, basis);
+      assertStamp(projectPath, basis, document);
       const timestamp = new Date(now()).toISOString();
       const changed = [];
       if (operation === 'delete') {
@@ -325,7 +397,7 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     if (!Array.isArray(items) || !items.length) throw failure('JSON_FILE_INVALID', '撤回 items 必须是非空数组');
     return serialize(projectPath, async () => {
       await runGuard(options.guard);
-      const document = await load(projectPath); assertStamp(projectPath, basis);
+      const document = await load(projectPath); assertStamp(projectPath, basis, document);
       const entries = document.entries.map(entry => ({ ...entry })); const changed = [];
       for (const item of items) {
         const target = entries.find(entry => entry.id === item.memoryId);
@@ -338,7 +410,7 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
       }
       if (changed.length) {
         await runGuard(options.guard);
-        assertStamp(projectPath, basis);
+        assertStamp(projectPath, basis, document);
         await persist(projectPath, { ...document, entries });
       }
       return { operation: 'revoke', changed };
@@ -366,7 +438,7 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     if (!projectPath) throw failure('JSON_FILE_NO_PROJECT');
     return serialize(projectPath, async () => {
       await runGuard(options.guard);
-      const document = await load(projectPath); assertStamp(projectPath, basis);
+      const document = await load(projectPath); assertStamp(projectPath, basis, document);
       const entries = document.entries;
       const target = entries.find(entry => entry.id === item.memoryId);
       if (!isRecallable(entries, target) || target.governance.revision !== item.targetRevision) throw failure('MEMORY_TARGET_CHANGED');
@@ -410,7 +482,7 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     if (!projectPath) throw failure('JSON_FILE_NO_PROJECT');
     return serialize(projectPath, async () => {
       await runGuard(options.guard);
-      const document = await load(projectPath); assertStamp(projectPath, basis);
+      const document = await load(projectPath); assertStamp(projectPath, basis, document);
       const target = document.entries.find(entry => entry.id === memoryId);
       if (target?.governance.status !== 'deprecated') throw failure('MEMORY_STATUS_INVALID');
       const semanticKey = effectiveKey(target);
@@ -558,7 +630,7 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     if (entries.length > MAX_ENTRIES) throw failure('MEMORY_CAPACITY_EXCEEDED', `项目记忆最多 ${MAX_ENTRIES} 条`);
     return serialize(projectPath, async () => {
       await runGuard(options.guard);
-      const document = await load(projectPath); assertStamp(projectPath, basis);
+      const document = await load(projectPath); assertStamp(projectPath, basis, document);
       const timestamp = new Date(now()).toISOString(); const oldById = new Map(document.entries.map(entry => [entry.id, entry])); const seen = new Set();
       const next = entries.map(entry => {
         if (!entry || typeof entry.id !== 'string' || !entry.id || seen.has(entry.id)) throw failure('JSON_FILE_INVALID', 'entries 含无效或重复 ID');
@@ -573,6 +645,7 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
         return { id: entry.id, title, content, createdAt: previous?.createdAt ?? (typeof entry.createdAt === 'string' ? entry.createdAt : timestamp),
           updatedAt: timestamp, governance };
       });
+      await runGuard(options.guard);
       const saved = await persist(projectPath, { ...document, entries: next });
       return { after: { entries: saved.entries.map(publicEntry), stamp: stampFor(projectPath, saved), refs: {} } };
     });
@@ -588,7 +661,15 @@ function createJsonFileBackend({ readText, writeText, now = Date.now } = {}) {
     const ok = available; const code = ok ? null : 'JSON_FILE_UNAVAILABLE';
     healthCache.set('local', { ok, code, at: now() }); return { ok, code };
   }
-  return { read, append, mutate, revoke, deprecate, restore, reviewBatch, getReviewBatch, replace, resolveScope, health, filePath: joinPath, available };
+  const wrap = (method, optionsIndex, write) => (...args) => {
+    const options = args[optionsIndex] ?? {};
+    return executor.run(pathKey(args[0]?.projectPath), options, write, () => method(...args));
+  };
+  return { read: wrap(read, 2, false), append: wrap(append, 3, true), mutate: wrap(mutate, 4, true),
+    revoke: wrap(revoke, 3, true), deprecate: wrap(deprecate, 3, true), restore: wrap(restore, 3, true),
+    reviewBatch: wrap(reviewBatch, 5, true), getReviewBatch: wrap(getReviewBatch, 3, false), replace: wrap(replace, 3, true),
+    resolveScope, health, filePath: joinPath, available,
+    diagnostics: () => ({ ...executor.status(), cacheBytes, cacheEntries: cache.size, cacheHits, parses }) };
 }
 
 module.exports = { createJsonFileBackend, pathKey, memoryPath, SCHEMA_VERSION };

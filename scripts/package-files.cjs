@@ -2,7 +2,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 // 审核过的运行入口；诊断代码、测试和本地运行文件不进入安装源目录。
-const ROOT_FILES = ['manifest.json','main.js','memory-service.js','memory-search.js','json-file-backend.js','memory-governance.js','memory-evidence.js','memory-rules.mjs','project-settings.js','outdated-reports.js','timing-log.js','knowstack-extension.js','README.md','CHANGELOG.md','KnowStack-requirements.md'];
+const ROOT_FILES = ['manifest.json','main.js','memory-service.js','memory-search.js','json-file-backend.js','file-executor.js','operation-context.js','memory-bases.js','memory-governance.js','memory-evidence.js','memory-rules.mjs','project-settings.js','outdated-reports.js','timing-log.js','knowstack-extension.js','README.md','CHANGELOG.md','KnowStack-requirements.md'];
 function packageFiles(root) {
   const files = ROOT_FILES.filter(file => fs.existsSync(path.join(root,file)));
   const walk = directory => {

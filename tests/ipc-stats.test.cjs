@@ -457,3 +457,77 @@ test('a clock that runs backwards can never change a host call result', async ()
   // Without stats the behaviour is byte-for-byte the old one.
   assert.deepEqual(await callHost(bridge, 'sessionGet', {}), { session: { id: 'a' } });
 });
+
+const operationRecord = (over = {}) => ({ kind: 'operation', at: 1000, backend: 'json-file', operation: 'search', phase: 'total', ms: 10, status: 'searched', ...over });
+
+test('mergeOperations counts only total outcomes and uses successful nearest-rank percentiles', async () => {
+  const { mergeOperations } = await stats;
+  const records = Array.from({ length: 20 }, (_, i) => operationRecord({ at: i, ms: i + 1 }));
+  records.push(operationRecord({ status: 'failed', ms: 10000, errorCode: 'JSON_FILE_CONFLICT' }),
+    operationRecord({ status: 'unverified', ms: 20000, errorCode: 'READ_BACK_MISMATCH' }),
+    operationRecord({ status: 'cancelled', ms: 30000, errorCode: 'OPERATION_CANCELLED' }),
+    operationRecord({ phase: 'file_read', status: 'failed', ms: 40000, errorCode: 'JSON_FILE_READ_FAILED' }),
+    operationRecord({ phase: 'file_read', status: 'ok', ms: 40 }),
+    operationRecord({ phase: 'parse_validate', status: 'ok', ms: 50 }));
+  const before = clone(records); const result = mergeOperations(records);
+  assert.deepEqual(records, before, '聚合不能修改原始数组或记录');
+  assert.equal(result.recordCount, 26); assert.equal(result.count, 23); assert.equal(result.successes, 20);
+  assert.equal(result.failed, 1); assert.equal(result.unverified, 1); assert.equal(result.cancelled, 1);
+  assert.equal(result.failureRate, 1 / 23, '未知与取消保留在完整操作分母内');
+  assert.equal(result.totalMs, 210); assert.equal(result.avgMs, 10.5); assert.equal(result.maxMs, 20);
+  assert.equal(result.p50Ms, 10); assert.equal(result.p95Ms, 19, '阶段与失败时延不能混入成功分位数');
+  assert.equal(result.byOperation.length, 1); assert.equal(result.byOperation[0].phase, 'total');
+  assert.equal(result.byOperation[0].count, 23); assert.equal(result.byPhase.length, 2);
+  const read = result.byPhase.find(a => a.phase === 'file_read');
+  assert.equal(read.count, 2); assert.equal(read.failed, 1); assert.equal(read.avgMs, 40);
+  assert.equal('p95Ms' in read, false, '阶段表不提供完整操作分位数');
+  assert.deepEqual(result.byStatus.map(a => [a.status, a.count]), [['searched', 20], ['cancelled', 1], ['failed', 1], ['unverified', 1]]);
+  assert.equal(result.byErrorCode.some(a => a.errorCode === 'JSON_FILE_READ_FAILED'), false, '同一失败的阶段码不能重复计入完整操作');
+});
+
+test('mergeOperations separates operation groups, empty success samples and settled business outcomes', async () => {
+  const { mergeOperations } = await stats;
+  const result = mergeOperations([
+    operationRecord({ operation: 'append', status: 'unverified' }),
+    operationRecord({ operation: 'append', status: 'failed' }),
+    operationRecord({ operation: 'append', status: 'cancelled' }),
+    operationRecord({ operation: 'read', status: 'read', ms: 5 }),
+    operationRecord({ operation: 'review', status: 'rejected', ms: 8 }),
+    operationRecord({ operation: 'review', status: 'approved', ms: 12 }),
+    operationRecord({ operation: 'append', phase: 'queue', status: 'ok', ms: 70 }),
+    operationRecord({ operation: 'review', phase: 'queue', status: 'ok', ms: 80 }),
+  ]);
+  const append = result.byOperation.find(a => a.operation === 'append');
+  assert.equal(append.count, 3); assert.equal(append.successes, 0);
+  assert.equal(append.p50Ms, null); assert.equal(append.p95Ms, null); assert.equal(append.avgMs, 0);
+  assert.equal(append.failureRate, 1 / 3);
+  assert.equal(result.byOperation.find(a => a.operation === 'review').successes, 2, '已完成的拒绝审批是明确业务结果');
+  assert.deepEqual(result.byPhase.map(a => a.operation).sort(), ['append', 'review']);
+  for (const input of [undefined, null, 'PRIVATE', {}, []]) {
+    const empty = mergeOperations(input);
+    assert.equal(empty.count, 0); assert.equal(empty.recordCount, 0); assert.equal(empty.failureRate, 0);
+    assert.equal(empty.p50Ms, null); assert.equal(empty.p95Ms, null); assert.deepEqual(empty.records, []);
+  }
+});
+
+test('operation aggregation rejects unsafe values and bounds validation and export work', async () => {
+  const { mergeOperations, sanitizeOperation, DEFAULT_OPERATION_LIMIT } = await stats;
+  const bad = [null, [], 'PRIVATE', operationRecord({ kind: 'bridge' }), operationRecord({ backend: 'PRIVATE' }),
+    ...[{ operation: 'PRIVATE' }, { phase: 'PRIVATE' }, { status: 'PRIVATE' }, { at: NaN }, { at: -1 }, { ms: Infinity },
+      { ms: '2' }, { bytes: -1 }, { bytes: 2.5 }, { entries: Number.MAX_SAFE_INTEGER + 1 }, { cacheHit: 'PRIVATE' }].map(operationRecord)];
+  assert.equal(mergeOperations(bad).recordCount, 0);
+  const input = operationRecord({ content: 'PRIVATE_BODY', projectPath: 'PRIVATE_PATH', sessionId: 'PRIVATE_SESSION', token: 'PRIVATE_TOKEN',
+    extra: 'PRIVATE_EXTRA', errorCode: 'unsafe PRIVATE message', bytes: 0, entries: 0, cacheHit: false });
+  const result = mergeOperations([input]);
+  assert.doesNotMatch(JSON.stringify(result), /PRIVATE|content|projectPath|sessionId|token|extra|errorCode/);
+  assert.deepEqual(sanitizeOperation(input), operationRecord({ bytes: 0, entries: 0, cacheHit: false }));
+  const records = Array.from({ length: DEFAULT_OPERATION_LIMIT + 10 }, (_, at) => operationRecord({ at }));
+  const bounded = mergeOperations(records, { limit: Number.MAX_SAFE_INTEGER });
+  assert.equal(bounded.records.length, DEFAULT_OPERATION_LIMIT); assert.equal(bounded.since, 10);
+  assert.equal(bounded.count, DEFAULT_OPERATION_LIMIT);
+  assert.deepEqual(mergeOperations(records, { limit: 2 }).records.map(r => r.at), [DEFAULT_OPERATION_LIMIT + 8, DEFAULT_OPERATION_LIMIT + 9]);
+  assert.equal(mergeOperations(records, { limit: -1 }).limit, DEFAULT_OPERATION_LIMIT);
+  assert.deepEqual(mergeOperations(records), mergeOperations(records), '刷新不能累积上一次聚合结果');
+  const huge = mergeOperations([operationRecord({ ms: Number.MAX_VALUE }), operationRecord({ ms: Number.MAX_VALUE })]);
+  for (const key of ['totalMs', 'avgMs', 'maxMs', 'p50Ms', 'p95Ms']) assert.equal(Number.isFinite(huge[key]), true, key);
+});

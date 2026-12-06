@@ -2,7 +2,7 @@ import { createMemoryEditor } from './memory-editor.mjs';
 import { mountMemoryEditor, MEMORY_CSS } from './memory-ui.mjs';
 import { createViewClient } from './view-client.mjs';
 import { THEME_CSS } from './theme.mjs';
-import { mergeSnapshots, mergeWaits } from './ipc-stats.mjs';
+import { mergeSnapshots, mergeWaits, mergeOperations } from './ipc-stats.mjs';
 
 const VIEW_CSS = `
 .ks-dock{display:grid;grid-template-rows:auto minmax(0,1fr);height:100%;min-height:0;min-width:0;overflow:hidden}
@@ -23,6 +23,7 @@ const VIEW_CSS = `
 .ks-stats-actions button:hover:not(:disabled){background:var(--bg-tertiary)}.ks-stats-actions button:disabled{opacity:.5;cursor:default}
 .ks-stats-body{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain;padding:12px 16px 16px}
 .ks-stats-note{margin:0 0 10px;color:var(--text-secondary);overflow-wrap:anywhere}.ks-stats-note:empty{display:none}
+.ks-stats-title{margin:4px 0 10px;font-size:14px;font-weight:600}
 .ks-stats-metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(110px,100%),1fr));gap:8px;margin:0 0 12px}
 .ks-stats-metric{padding:8px 10px;border:1px solid var(--border-color);border-radius:8px;background:var(--bg-elevated);overflow-wrap:anywhere}
 .ks-stats-metric dt{font-size:11px;color:var(--text-secondary)}.ks-stats-metric dd{margin:3px 0 0;font-size:18px;font-weight:600;font-variant-numeric:tabular-nums}
@@ -94,8 +95,9 @@ function mountStats(bridge, doc, page) {
     if (!disposed && field === json) copyTimer = setTimeout(() => { copy.textContent = '复制 JSON'; }, 2000);
   };
   const render = data => {
-    const merged = mergeSnapshots(data?.timings);
-    const waits = mergeWaits(data?.waits);
+    const merged = mergeSnapshots(Array.isArray(data?.timings) ? data.timings : []);
+    const waits = mergeWaits(Array.isArray(data?.waits) ? data.waits : []);
+    const { records: operations, ...operationStats } = mergeOperations(data?.operations);
     const poll = data?.poll ?? null;
     const readState = data?.readState ?? null;
     const log = data?.log ?? null;
@@ -105,28 +107,47 @@ function mountStats(bridge, doc, page) {
     content.replaceChildren();
     json = null; exportPanel = null; copy.textContent = '复制 JSON'; clearTimeout(copyTimer);
     message.textContent = '';
-    if (!merged.count && !waits.count) { message.textContent = '暂无调用记录。产生记忆调用后可点击刷新。'; return; }
+    content.append(element(doc, 'h3', 'ks-stats-title', '当前 JSON 文件操作'));
     const metrics = element(doc, 'dl', 'ks-stats-metrics');
-    for (const [label, value] of [['宿主桥调用', int(merged.count)], ['桥调用平均耗时', `${num(merged.avgMs)} ms`], ['作业等待失败', int(waits.failures)]]) {
+    for (const [label, value] of [['完整操作', int(operationStats.count)], ['成功', int(operationStats.successes)],
+      ['成功 P50', `${num(operationStats.p50Ms)} ms`], ['成功 P95', `${num(operationStats.p95Ms)} ms`],
+      ['明确失败', int(operationStats.failed)], ['明确失败率', `${num(operationStats.failureRate * 100)}%`],
+      ['结果不明', int(operationStats.unverified)], ['已取消', int(operationStats.cancelled)]]) {
       const metric = element(doc, 'div', 'ks-stats-metric');
       metric.append(element(doc, 'dt', '', label), element(doc, 'dd', '', value)); metrics.append(metric);
     }
     content.append(metrics);
+    if (!operations.length) content.append(element(doc, 'p', 'ks-stats-note', '暂无文件操作记录。产生 JSON 文件操作后可点击刷新。'));
+    content.append(element(doc, 'p', 'ks-stats-note', '成功 P50/P95 仅统计成功的 total 记录。明确失败率为 failed / 全部 total；结果不明与取消单列。阶段可能重叠，不与 total 或其他阶段直接相加。'));
+    if (operationStats.byOperation.length) content.append(table(doc, 'JSON 文件操作概览',
+      ['操作 / 后端', '次数', '成功', '成功 P50 ms', '成功 P95 ms', '失败', '结果不明', '取消'],
+      operationStats.byOperation.map(a => [`${a.operation} / ${a.backend}`, int(a.count), int(a.successes), num(a.p50Ms), num(a.p95Ms), int(a.failed), int(a.unverified), int(a.cancelled)])));
+    if (operationStats.byPhase.length) content.append(table(doc, 'JSON 文件阶段',
+      ['操作 / 阶段 / 后端', '次数', '成功平均 ms', '成功最大 ms', '失败', '结果不明', '取消'],
+      operationStats.byPhase.map(a => [`${a.operation} / ${a.phase} / ${a.backend}`, int(a.count), num(a.avgMs), num(a.maxMs), int(a.failed), int(a.unverified), int(a.cancelled)])));
+    if (operationStats.byStatus.length || operationStats.byErrorCode.length) content.append(table(doc, 'JSON 文件操作结果', ['类别', '值', '次数'],
+      [...operationStats.byStatus.map(s => ['status', s.status, int(s.count)]), ...operationStats.byErrorCode.map(e => ['errorCode', e.errorCode, int(e.count)])]));
+    content.append(element(doc, 'h3', 'ks-stats-title', '旧原生 IPC 历史'));
+    content.append(element(doc, 'p', 'ks-stats-note', '以下为旧原生作业与宿主桥调用聚合，不能用于推算当前 JSON 文件操作的单次时延。'));
+    if (!merged.count && !waits.count) content.append(element(doc, 'p', 'ks-stats-note', '暂无原生 IPC 历史记录。'));
     json = element(doc, 'textarea', 'ks-stats-json'); json.readOnly = true; json.setAttribute('aria-label', '调用耗时统计 JSON');
     const timeoutStages = new Map();
-    for (const wait of data?.waits ?? []) if (wait.errorCode === 'BRIDGE_TIMEOUT' && ['queue_timeout', 'claimed_timeout'].includes(wait.phase)) {
+    for (const wait of Array.isArray(data?.waits) ? data.waits : []) if (wait?.errorCode === 'BRIDGE_TIMEOUT' && ['queue_timeout', 'claimed_timeout'].includes(wait.phase)) {
       timeoutStages.set(wait.phase, (timeoutStages.get(wait.phase) ?? 0) + 1);
     }
     const timeoutRows = [...timeoutStages].map(([phase, count]) => ['timeoutStage', phase, int(count)]);
-    json.value = JSON.stringify({ ipc: merged, queueWaits: waits, timeoutStages: Object.fromEntries(timeoutStages), poll, readState, log,
+    json.value = JSON.stringify({ operations, operationStats, ipc: merged, queueWaits: waits,
+      timeoutStages: Object.fromEntries(timeoutStages), poll, readState, log,
       jobs: data?.jobs ?? null, blocked: data?.blocked ?? null }, null, 2);
-    if (merged.byKey.length) content.append(table(doc, '宿主桥调用', ['通道', '次数', '总耗时 ms', '平均 ms', '最大 ms', '失败'],
+    if (merged.byKey.length) content.append(table(doc, '原生 IPC 历史宿主桥调用', ['通道', '次数', '总耗时 ms', '平均 ms', '最大 ms', '失败'],
       merged.byKey.map(a => [a.key, int(a.count), num(a.totalMs), num(a.avgMs), num(a.maxMs), int(a.failures)])));
-    if (waits.byOperation.length) content.append(table(doc, '作业等待', ['操作', '次数', '排队平均 ms', '执行平均 ms', '总平均 ms', '排队最大 ms', '失败'],
+    if (waits.byOperation.length) content.append(table(doc, '原生 IPC 历史作业等待', ['操作', '次数', '排队平均 ms', '执行平均 ms', '总平均 ms', '排队最大 ms', '失败'],
       waits.byOperation.map(a => [a.operation, int(a.count), num(a.avgQueueMs), num(a.avgRunMs), num(a.avgMs), num(a.maxQueueMs), int(a.failures)])));
-    if (waits.byStatus.length || waits.byErrorCode.length || timeoutRows.length) content.append(table(doc, '状态与失败明细', ['类别', '值', '次数'],
+    if (waits.byStatus.length || waits.byErrorCode.length || timeoutRows.length) content.append(table(doc, '原生 IPC 历史状态与失败明细', ['类别', '值', '次数'],
       [...waits.byStatus.map(s => ['status', s.status, int(s.count)]), ...waits.byErrorCode.map(e => ['errorCode', e.errorCode, int(e.count)]), ...timeoutRows]));
     content.append(table(doc, '诊断汇总', ['指标', '值'], [
+      ['JSON 文件阶段 / 完整操作', `${int(operationStats.recordCount - operationStats.count)} / ${int(operationStats.count)}`],
+      ['JSON 统计时间跨度', span(operationStats.since, operationStats.until)],
       ['桥调用次数 / 失败', `${int(merged.count)} / ${int(merged.failures)}`],
       ['桥调用总耗时 / 平均', `${num(merged.totalMs)} / ${num(merged.avgMs)} ms`],
       ['作业等待次数 / 失败', `${int(waits.count)} / ${int(waits.failures)}`],
@@ -136,7 +157,7 @@ function mountStats(bridge, doc, page) {
       ['最近一次 Renderer 领取', poll?.lastClaimAt ? new Date(poll.lastClaimAt).toLocaleString() : '—'],
       ['当前排队作业 / 已阻断目标', `${int(data?.jobs)} / ${int(data?.blocked)}`],
       ['最近读作业快照（未决 / 最近启动）', readState?.pendingReadJobs == null ? '—' : `${int(readState.pendingReadJobs)} / ${span(readState.lastReadStartedAt, readState.observedAt)}`],
-      ['统计时间跨度', span(merged.since, merged.until)],
+      ['原生 IPC 历史时间跨度', span(merged.since, merged.until)],
       ['计时日志', logText],
     ]));
     exportPanel = element(doc, 'details', 'ks-stats-block');
@@ -202,6 +223,7 @@ export async function bootMemoryView(bridge = globalThis.pluginBridge, doc = doc
       page.hidden = !selected;
       tab.setAttribute('aria-selected', String(selected)); tab.tabIndex = selected ? 0 : -1;
     });
+    client.setActive(index === 0);
     if (index === 1) stats.show();
     return true;
   };

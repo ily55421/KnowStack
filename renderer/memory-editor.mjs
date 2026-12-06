@@ -1,11 +1,13 @@
 import { normalizePath, snapshot, entryStamp } from './native-memory.mjs';
 import { callHost, HOST_CODES } from './host-call.mjs';
 import { MAX_ENTRIES, cleanEntries, entryIssues } from '../memory-rules.mjs';
+import { OPERATION_ERRORS } from './receipt-state.mjs';
 
 const fail = code => Object.assign(new Error(code), { code });
 const copy = entries => entries.map(entry => ({ ...entry }));
 const legacyCurrent = entry => [undefined, null, 'unverified', 'confirmed'].includes(entry.governance?.status);
 export const MEMORY_ERRORS = {
+  ...OPERATION_ERRORS,
   BACKEND_CHANGED: '记忆后端已变化，草稿已保留。请重新读取当前后端后再编辑。',
   PROJECT_MEMBERSHIP_CHANGED: '项目组或 Scope 绑定已变化，请重新读取。',
   POWERCONTEXT_SCOPE_NOT_FOUND: '此项目目录未能解析或完成 PowerContext Scope 初始化。请检查服务和权限后重新读取；不要改用其他目录。',
@@ -174,8 +176,8 @@ function memoryMessage(error) {
   return (MEMORY_ERRORS[code] ?? MEMORY_ERRORS.HOST_CALL_FAILED) + ((HOST_CODES.has(code) || step) ? ` [${HOST_CODES.has(code) ? code : 'HOST_CALL_FAILED'}${step ? ` · ${step}` : ''}]` : '');
 }
 export function createMemoryEditor(access, { context, reminder } = {}) {
-  let state = { projects: [], projectKey: '', entries: [], recallIds: [], governance: {}, canGovern: false, loaded: false, busy: false, dirty: false, needsRefresh: false, error: '', message: '', following: !!context, pinned: !!reminder, highlightId: reminder?.memory?.id, listVersion: 0, changedIds: [], invalidCount: 0 };
-  let basis = null; let selection = null; let stopped = false; let pendingFollow = false; let checkedReminder = false;
+  let state = { projects: [], projectKey: '', entries: [], recallIds: [], governance: {}, canGovern: false, loaded: false, busy: false, dirty: false, needsRefresh: false, error: '', message: '', following: !!context, pinned: !!reminder, highlightId: reminder?.memory?.id, listVersion: 0, governanceVersion: 0, changedIds: [], invalidCount: 0 };
+  let basis = null; let selection = null; let stopped = false; let pendingFollow = false; let pendingMemoryChange = false; let checkedReminder = false;
   let baseline = new Map(), indices = new Map(), recall = new Set();
   const changed = new Set(), invalid = new Map(), deleted = new Set();
   const listeners = new Set();
@@ -198,7 +200,7 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
     recall = new Set(recallIds);
     const governance = Object.fromEntries(entries.filter(entry => entry.governance).map(entry => [entry.id, entry.governance]));
     const canGovern = typeof access.govern === 'function' && (next?.backend === undefined || next.backend === 'json-file');
-    return { entries, recallIds, governance, canGovern, dirty: false, needsRefresh: false, ...reset(entries) };
+    return { entries, recallIds, governance, governanceVersion: state.governanceVersion + 1, canGovern, dirty: false, needsRefresh: false, ...reset(entries) };
   };
   const isCurrent = selected => {
     if (!context) return true;
@@ -250,11 +252,13 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
       if (pendingFollow) { pendingFollow = false; follow(); }
     }
   };
-  function follow() {
+  function follow(hint) {
     if (stopped || !context) return;
+    if (hint?.memoryChanged) pendingMemoryChange = true;
     if (state.busy) { pendingFollow = true; return; }
-    if (isCurrent(selection) && state.loaded) return;
-    if (state.dirty) publish({ needsRefresh: true, error: MEMORY_ERRORS.PANEL_CONTEXT_CHANGED, message: '' });
+    const memoryChanged = pendingMemoryChange; pendingMemoryChange = false;
+    if (isCurrent(selection) && state.loaded && !memoryChanged) return;
+    if (state.dirty) publish({ needsRefresh: true, error: memoryChanged ? MEMORY_ERRORS.STALE_BASIS : MEMORY_ERRORS.PANEL_CONTEXT_CHANGED, message: '' });
     else { retryIndex = 0; void load(); }
   }
   const unsubscribeContext = context?.subscribe(follow);
@@ -274,6 +278,7 @@ export function createMemoryEditor(access, { context, reminder } = {}) {
   };
   return {
     getState: () => state,
+    entry: id => state.entries[indices.get(id)],
     validation: id => invalid.get(id) ?? {},
     subscribe(listener) { listeners.add(listener); listener(state); return () => listeners.delete(listener); },
     load,

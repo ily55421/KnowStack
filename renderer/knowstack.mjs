@@ -1,16 +1,13 @@
 import React from 'react';
-import { runNativeJob } from './native-memory.mjs';
-import { unwrapResult, STATUS_LABELS } from './receipt-state.mjs';
+import { unwrapResult, STATUS_LABELS, OPERATION_ERRORS } from './receipt-state.mjs';
 import { createProjectController } from './project-controls.mjs';
 import { installSettingsEntry, SETTINGS_CSS } from './settings-ui.mjs';
-import { createMemoryAccess } from './memory-editor.mjs';
 import { createServiceMemoryAccess } from './service-memory-access.mjs';
 import { installMemoryEntry, MEMORY_CSS } from './memory-ui.mjs';
+import { notifyRendererChange } from './view-client.mjs';
 import { makeOutdatedCard, makeOutdatedEntry, createReminderEditor, OUTDATED_CSS } from './outdated-ui.mjs';
 import { THEME_CSS } from './theme.mjs';
-const VERSION = '0.9.25';
-// 领取失败后稍作等待；正常空队列由 next 的长轮询控制节奏。
-const POLL_RETRY_MS = 300;
+const VERSION = '0.9.26';
 const h = React.createElement;
 let runtime;
 
@@ -42,10 +39,10 @@ export function makeCard(pi, call, projectController, { deprecationCard = false 
       void refresh();
       let signature;
       const unsubscribe = projectController?.subscribe(value => {
-        const next = JSON.stringify([value.autoSave, value.projects]);
+        const next = JSON.stringify([value.autoSave, value.projects, value.modeVersion]);
         if (signature !== undefined && signature !== next) void refresh();
         signature = next;
-      });
+      }, { scan: false });
       return () => { cancelled = true; unsubscribe?.(); };
     }, [props.sessionId, props.toolStatus, initial?.sessionId, initial?.operation, initial?.status]);
     React.useEffect(() => {
@@ -128,7 +125,7 @@ export function makeCard(pi, call, projectController, { deprecationCard = false 
       finally { setBusy(false); }
     };
     if (initial?.sessionId && initial.sessionId !== props.sessionId) return h('p', { role: 'alert' }, '记忆结果与当前会话不匹配。');
-    if (props.toolStatus === 'running') return h('div', { className: 'knowstack-memory', role: 'status' }, '知栈：正在核对原生项目记忆…');
+    if (props.toolStatus === 'running') return h('div', { className: 'knowstack-memory', role: 'status' }, '知栈：正在核对项目记忆…');
     if (props.toolStatus === 'error') return h('div', { className: 'knowstack-memory', role: 'alert' }, '知栈：操作未完成；没有成功回执，请勿重复写入。');
     const data = state ?? initial;
     if (!data || (data.status === 'skipped' && !(data.skipped ?? []).some(x => x.reason === 'existing_topic'))) return null;
@@ -155,15 +152,17 @@ export function makeCard(pi, call, projectController, { deprecationCard = false 
       reason ? h('p', null, '弃用原因：', reason) : null,
       deprecation && data.status === 'rejected' ? h('p', null, '原结论保留。') : null,
       deprecation && data.status === 'awaiting_review' ? h('p', null, '批准后将弃用原结论，并在项目召回中启用替代结论。') : null,
+      !deprecation && ['awaiting_review', 'candidate'].includes(data.status) ? h('p', null, '候选已写入项目记忆文件，批准后才参与召回；拒绝候选会保留审核记录。') : null,
+      !deprecation && data.status === 'rejected' ? h('p', null, '候选未启用，审核记录已保留。物理删除请使用项目记忆管理。') : null,
       data.status === 'searched' && data.hasMore ? h('p', null, '还有更多匹配结果；可提高 limit 或缩小查询范围。') : null,
       data.status === 'searched' && data.truncatedResults ? h('p', null, '结果因单条目或响应大小限制被省略/裁剪；需要完整清单或正文时请调用 read_memory。') : null,
       (data.skipped ?? []).some(x => x.reason === 'existing_topic') ? h('p', null, '已有同主题记忆。请核对事实变化后再提交替代。') : null,
       data.status === 'updated' ? h('p', null, `已更新 ${data.updated?.length ?? 0} 条原有记忆，ID 保持不变。`) : null,
       data.status === 'deleted' ? h('p', null, `已删除 ${data.deleted?.length ?? 0} 条经证据确认的旧记忆。`) : null,
-      data.errorCode ? h('p', { role: 'alert' }, `状态码：${data.errorCode}${data.errorStep ? ` · ${data.errorStep}` : ''}。${data.status === 'read' || initial?.entries ? '读取未确认。' : '操作未完成或结果待确认。'}请核对项目记忆。`) : null,
+      data.errorCode ? h('p', { role: 'alert' }, OPERATION_ERRORS[data.errorCode] ?? `状态码：${data.errorCode}${data.errorStep ? ` · ${data.errorStep}` : ''}。${data.status === 'read' || initial?.entries ? '读取未确认。' : '操作未完成或结果待确认。'}请核对项目记忆。`) : null,
       reviewable ? h('div', { className: 'knowstack-actions' },
-        h('button', { type: 'button', disabled: reviewLocked, onClick: () => act('approve') }, busy ? '处理中…' : deprecation ? '批准弃用并替代' : '保存这些记忆'),
-        h('button', { type: 'button', disabled: reviewLocked, onClick: () => act('reject') }, deprecation ? '拒绝替代' : '不保存')) : null,
+        h('button', { type: 'button', disabled: reviewLocked, onClick: () => act('approve') }, busy ? '处理中…' : deprecation ? '批准弃用并替代' : '批准并启用'),
+        h('button', { type: 'button', disabled: reviewLocked, onClick: () => act('reject') }, deprecation ? '拒绝替代' : '拒绝候选')) : null,
       showMode ? h('label', { className: 'knowstack-mode' },
         h('input', { type: 'checkbox', checked: mode === true, disabled: busy || mode === null, onChange: toggle }), '本项目自动保存') : null,
       showMode ? h('small', null, mode === null ? (modeError ? '自动保存状态未确认，未判定为关闭。' : '正在核对项目自动保存状态…') : mode === true ? '已开启：自动保存长期有效的新知识。' : '已关闭：新记忆需确认。') : null,
@@ -176,22 +175,29 @@ export function makeCard(pi, call, projectController, { deprecationCard = false 
 
 export async function onLoad(pi) {
   onUnload();
-  const state = { stopped: false, polling: false, activeJobs: 0, disposers: [], timer: null };
+  const state = { stopped: false, disposers: [] };
   runtime = state;
   const dispatch = (method, args) => pi.dispatch('plugin.call', { method, args });
-  const { lease } = await dispatch('connect', { version: VERSION });
+  const { lease, capabilities } = await dispatch('connect', { version: VERSION });
   if (state.stopped) return;
   const call = (method, args = {}) => {
     if (state.stopped) return Promise.reject(new Error('Plugin unloaded'));
-    return dispatch(method, { ...args, lease });
+    return Promise.resolve(dispatch(method, { ...args, lease })).then(value => {
+      if (!state.stopped) {
+        if (method === 'mode' && args.action === 'set') notifyRendererChange({ kind: 'settings', sessionId: args.sessionId });
+        if (method === 'projects' && ['set', 'default'].includes(args.action)) notifyRendererChange({ kind: 'settings' });
+        if ((method === 'review' && ['approve', 'reject'].includes(args.action) || method === 'editor' && ['save', 'deprecate', 'restore'].includes(args.action)) && value?.status !== 'failed') {
+          notifyRendererChange({ kind: 'memory', sessionId: args.sessionId });
+        }
+      }
+      return value;
+    });
   };
   let projectController;
-  const memoryAccess = createMemoryAccess(globalThis.piDesktop);
-  state.disposers.push(() => memoryAccess.stop());
   const reminderEditor = globalThis.document ? createReminderEditor(pi, createServiceMemoryAccess(call)) : null;
   state.disposers.push(() => reminderEditor?.stop());
   if (globalThis.document) {
-    projectController = createProjectController({ bridge: globalThis.piDesktop, call });
+    projectController = createProjectController({ bridge: globalThis.piDesktop, call, lazy: true });
     state.disposers.push(() => projectController.stop());
     state.disposers.push(installSettingsEntry(pi, projectController, document, VERSION));
   }
@@ -219,69 +225,14 @@ ${THEME_CSS}
   };
   state.disposers.push(pi.slots.register({ slot: 'toolCard', toolName: 'report_outdated_memory', component: makeOutdatedCard(React, call, openReminder) }));
   state.disposers.push(pi.slots.register({ slot: 'entryExtra', component: makeOutdatedEntry(React, call, openReminder) }));
-  const lanePath = value => {
-    const path = String(value ?? '').replaceAll('\\\\', '/').replace(/\/+$/, '');
-    return /^[a-z]:\//i.test(path) ? path.toLowerCase() : path;
-  };
-  const jobLane = job => {
-    if (job.operation === 'session') return `session:${job.sessionId}`;
-    if (job.binding?.identity) return `${job.binding.kind}:${lanePath(job.binding.identity)}`;
-    if (job.projectGroupId) return `${job.projectGroupLegacy === true ? 'legacy' : 'group'}:${lanePath(job.projectGroupId)}`;
-    return `path:${lanePath(job.projectPath)}`;
-  };
-  const schedule = delay => {
-    if (state.stopped || state.polling || state.timer !== null) return;
-    state.timer = setTimeout(() => { state.timer = null; void poll(); }, delay);
-    state.timer.unref?.();
-  };
-  const poll = async () => {
-    if (state.stopped || state.polling) return;
-    state.polling = true;
-    state.timer = null;
-    let failed = false;
-    try {
-      while (!state.stopped) {
-        const job = await call('next', { waitMs: 1000 });
-        if (!job || state.stopped) break;
-        state.activeJobs += 1;
-        void (async () => {
-          let result;
-          try {
-            const task = () => runNativeJob(globalThis.piDesktop, job, { isStopped: () => state.stopped, authorize: async job => {
-              const auth = await call('authorize', { id: job.id });
-              if (!auth?.allowed) throw Object.assign(new Error(auth?.errorCode || 'AUTHORIZATION_FAILED'), { code: auth?.errorCode || 'AUTHORIZATION_FAILED' });
-              return true;
-            } });
-            const readOnly = ['session', 'read'].includes(job.operation);
-            result = readOnly && !job.serial
-              ? await memoryAccess.runConcurrent(task)
-              : await memoryAccess.run(task, jobLane(job));
-          } catch (error) {
-            // 读取没有副作用：保留真实错误码回报，避免主服务空等到 30 秒才判超时。
-            // 写入既不重放也不伪造结果；但无论哪种作业都必须走到下面的 finally 释放名额。
-            if (['session', 'read'].includes(job.operation)) {
-              const code = /^[A-Z_]{1,64}$/.test(error?.code) ? error.code : 'RENDERER_JOB_FAILED';
-              result = { status: 'failed', saved: [], skipped: [], errorCode: code };
-            }
-          } finally {
-            state.activeJobs -= 1;
-            schedule(0);
-          }
-          // 回报放在 finally 之后：失败回执也必须送达，否则该作业会占着在途名额直到超时。
-          if (result && !state.stopped) await call('report', { id: job.id, result }).catch(() => {});
-        })();
-      }
-    } catch { failed = true; /* 领取失败只重试领取，不重放作业。 */ }
-    finally {
-      state.polling = false;
-      if (!state.stopped) schedule(failed ? POLL_RETRY_MS : 0);
-    }
-  };
-  void poll();
+  if (capabilities?.nativeWorker !== false) {
+    const { startLegacyNativeWorker } = await import('./legacy-native-worker.mjs');
+    if (!state.stopped) state.disposers.push(startLegacyNativeWorker(globalThis.piDesktop, call, { isStopped: () => state.stopped }));
+  }
 }
 export function onUnload() {
   if (!runtime) return;
-  runtime.stopped = true; clearTimeout(runtime.timer);
+  runtime.stopped = true;
   for (const dispose of runtime.disposers) if (typeof dispose === 'function') dispose();
   runtime = null;
 }

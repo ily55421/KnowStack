@@ -155,3 +155,89 @@ export function mergeWaits(records) {
       .sort((a, b) => b.failures - a.failures || b.totalMs - a.totalMs || a.operation.localeCompare(b.operation)),
   };
 }
+
+// 当前 JSON 操作窗口；每次只聚合一次 stats 回包，不累积或再次拼接日志历史。
+export const DEFAULT_OPERATION_LIMIT = 2000;
+const FILE_OPERATIONS = new Set(['read', 'search', 'append', 'review', 'replace', 'deprecate', 'restore', 'revoke']);
+const FILE_PHASES = new Set(['owner', 'settings', 'queue', 'file_read', 'parse_validate', 'recall', 'rank', 'fit', 'evidence', 'file_write', 'read_back', 'total']);
+const FILE_STATUSES = new Set(['ok', 'read', 'searched', 'saved', 'skipped', 'awaiting_review', 'approved', 'rejected', 'replaced', 'deprecated', 'superseded', 'restored', 'revoked', 'failed', 'unverified', 'cancelled']);
+const NON_SUCCESS = new Set(['failed', 'unverified', 'cancelled']);
+const finiteRound = value => { const result = round(value); return Number.isFinite(result) ? result : value; };
+const nonNegative = value => typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+export function sanitizeOperation(record) {
+  if (!record || typeof record !== 'object' || Array.isArray(record) || record.kind !== 'operation' ||
+      record.backend !== 'json-file' || !FILE_OPERATIONS.has(record.operation) || !FILE_PHASES.has(record.phase) ||
+      !FILE_STATUSES.has(record.status) || !nonNegative(record.at) || !nonNegative(record.ms)) return null;
+  for (const key of ['bytes', 'entries']) {
+    if (record[key] !== undefined && (!Number.isSafeInteger(record[key]) || record[key] < 0)) return null;
+  }
+  if (record.cacheHit !== undefined && typeof record.cacheHit !== 'boolean') return null;
+  return { kind: 'operation', at: finiteRound(record.at), backend: 'json-file', operation: record.operation,
+    phase: record.phase, ms: finiteRound(record.ms), status: record.status,
+    ...(typeof record.errorCode === 'string' && SAFE_CODE.test(record.errorCode) ? { errorCode: record.errorCode } : {}),
+    ...(record.bytes !== undefined ? { bytes: record.bytes } : {}),
+    ...(record.entries !== undefined ? { entries: record.entries } : {}),
+    ...(record.cacheHit !== undefined ? { cacheHit: record.cacheHit } : {}) };
+}
+
+// count 的分母包含所有明确终态：failed、unverified、cancelled 分开计数。
+// 成功时延只取成功记录；P50/P95 使用最近秩法且仅用于 total，阶段不与 total 相加。
+export function mergeOperations(input, { limit = DEFAULT_OPERATION_LIMIT } = {}) {
+  const windowLimit = Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, DEFAULT_OPERATION_LIMIT) : DEFAULT_OPERATION_LIMIT;
+  const records = [];
+  if (Array.isArray(input)) {
+    // 先截断输入窗口，限制验证、排序及导出的工作量；畸形记录不会扩张窗口。
+    for (let i = Math.max(0, input.length - windowLimit); i < input.length; i += 1) {
+      const safe = sanitizeOperation(input[i]);
+      if (safe) records.push(safe);
+    }
+  }
+  const totals = new Map(), phases = new Map(), statuses = new Map(), codes = new Map();
+  const group = fields => ({ ...fields, count: 0, successes: 0, failed: 0, unverified: 0, cancelled: 0,
+    totalMs: 0, avgMs: 0, maxMs: 0, samples: [] });
+  const summary = group({});
+  let since = null, until = null;
+  const add = (aggregate, record, sample) => {
+    aggregate.count += 1;
+    if (NON_SUCCESS.has(record.status)) aggregate[record.status] += 1;
+    else {
+      aggregate.successes += 1;
+      aggregate.totalMs = Math.min(Number.MAX_VALUE, aggregate.totalMs + record.ms);
+      aggregate.avgMs += (record.ms - aggregate.avgMs) / aggregate.successes;
+      aggregate.maxMs = Math.max(aggregate.maxMs, record.ms);
+      if (sample) aggregate.samples.push(record.ms);
+    }
+  };
+  for (const record of records) {
+    const total = record.phase === 'total';
+    const map = total ? totals : phases;
+    const key = `${record.backend}/${record.operation}/${record.phase}`;
+    const aggregate = map.get(key) ?? group({ backend: record.backend, operation: record.operation, phase: record.phase });
+    add(aggregate, record, total); map.set(key, aggregate);
+    since = since === null ? record.at : Math.min(since, record.at);
+    until = until === null ? record.at : Math.max(until, record.at);
+    if (!total) continue;
+    add(summary, record, true);
+    statuses.set(record.status, (statuses.get(record.status) ?? 0) + 1);
+    if (NON_SUCCESS.has(record.status) && record.errorCode) codes.set(record.errorCode, (codes.get(record.errorCode) ?? 0) + 1);
+  }
+  const finish = (aggregate, percentiles) => {
+    const { samples, ...result } = aggregate;
+    result.totalMs = finiteRound(result.totalMs); result.avgMs = finiteRound(result.avgMs);
+    result.failureRate = result.count ? result.failed / result.count : 0;
+    if (percentiles) {
+      samples.sort((a, b) => a - b);
+      const percentile = p => samples.length ? samples[Math.ceil(samples.length * p) - 1] : null;
+      result.p50Ms = percentile(0.5); result.p95Ms = percentile(0.95);
+    }
+    return result;
+  };
+  const order = (a, b) => b.failed - a.failed || b.unverified - a.unverified || b.totalMs - a.totalMs ||
+    a.operation.localeCompare(b.operation) || a.phase.localeCompare(b.phase) || a.backend.localeCompare(b.backend);
+  return { ...finish(summary, true), recordCount: records.length, records, limit: windowLimit, since, until,
+    byOperation: [...totals.values()].map(value => finish(value, true)).sort(order),
+    byPhase: [...phases.values()].map(value => finish(value, false)).sort(order),
+    byStatus: [...statuses].map(([status, count]) => ({ status, count })).sort((a, b) => b.count - a.count || a.status.localeCompare(b.status)),
+    byErrorCode: [...codes].map(([errorCode, count]) => ({ errorCode, count })).sort((a, b) => b.count - a.count || a.errorCode.localeCompare(b.errorCode)) };
+}

@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>KnowStack 模拟输入性能测试</title>
+<style>html,body{margin:0;height:100%;font:14px/1.5 "Segoe UI","Microsoft YaHei",sans-serif;background:#f4f8fc;color:#193a51}#fixture{height:100%;max-width:790px;margin:auto}#results{white-space:pre-wrap}#fixture .knowstack-editor{height:100%}#fixture .km-body{flex:1;min-height:0}</style>
+</head><body><div id="fixture"></div><pre id="results" hidden></pre>
+<script type="module">
+import {createMemoryEditor} from '../renderer/memory-editor.mjs';
+import {mountMemoryEditor,MEMORY_CSS} from '../renderer/memory-ui.mjs';
+import {THEME_CSS} from '../renderer/theme.mjs';
+const style=document.createElement('style');style.textContent=MEMORY_CSS+THEME_CSS;document.head.append(style);
+const check=(value,message)=>{if(!value)throw Error(message);};
+const frame=()=>new Promise(resolve=>requestAnimationFrame(resolve));
+const task=()=>new Promise(resolve=>setTimeout(resolve,0));
+const project={key:'performance-mock',name:'模拟性能项目',path:'d:/mock/knowstack-performance'};
+// 全部数据仅存于此页面内存，不连接 bridge，不读写项目记忆文件。
+const entries=Array.from({length:2000},(_,index)=>({id:`mock-${index}`,title:`模拟规则 ${index}`,content:'仅供性能测量的模拟项目记忆。'.repeat(5),
+  governance:{status:'confirmed',revision:6,evidenceStatus:'verified',semanticKey:`mock.rule.${index}`,
+    history:Array.from({length:5},(_,revision)=>({revision:revision+1,status:'confirmed',title:`模拟历史 ${revision}`,content:'仅供性能测试的历史正文。'.repeat(6)}))}}));
+const diagnostics={},longTasks=[],samples=[],syncSamples=[];
+const observer=typeof PerformanceObserver==='function'&&PerformanceObserver.supportedEntryTypes.includes('longtask')?new PerformanceObserver(list=>{for(const entry of list.getEntries())longTasks.push({startTime:entry.startTime,duration:entry.duration});}):null;
+observer?.observe({type:'longtask',buffered:true});
+const controller=createMemoryEditor({projects:async()=>[project],read:async()=>({project,backend:'json-file',stamp:'mock-only',entries,recallIds:entries.map(entry=>entry.id)}),save:async()=>{throw Error('性能测试不得持久化');},govern:async()=>{throw Error('性能测试不得变更治理');}});
+const mountStarted=performance.now();await controller.load();
+const dispose=mountMemoryEditor(document.getElementById('fixture'),controller,()=>{},document,{inline:true,diagnostics});
+await frame();await frame();
+const mountMs=performance.now()-mountStarted,domNodes=document.querySelectorAll('#fixture *').length;
+const field=document.querySelector('.km-item textarea'),row=field.closest('.km-item');
+const initialValue=field.value;
+const snapshot=()=>Object.fromEntries(['idMapRebuilds','recallSetRebuilds','groupRebuilds','projectOptionRebuilds','historyFormats','rowSyncs','disabledPasses','disabledRows'].map(key=>[key,diagnostics[key]??0]));
+const delta=(after,before)=>Object.fromEntries(Object.keys(after).map(key=>[key,after[key]-before[key]]));
+let baseline,inputStarted=Infinity,inputEnded=Infinity,inFlight=null,resolveInput,firstInput=null,phase='idle';
+// 从祖先捕获到目标冒泡计时，覆盖本行控制器校验、发布和同步 DOM 更新。
+let captureStarted;
+row.addEventListener('input',event=>{
+  if(phase!=='input')return;
+  check(event.isTrusted,'性能测量必须使用 CDP 的真实输入事件');
+  check(!inFlight,'每个样本必须等待上一帧完成');
+  const started=performance.now();captureStarted=started;
+  inFlight=new Promise(resolve=>{resolveInput=resolve;});
+  requestAnimationFrame(()=>{
+    samples.push(performance.now()-started);
+    if(!firstInput)firstInput=delta(snapshot(),baseline);
+    const complete=resolveInput;inFlight=null;complete(samples.length);
+  });
+},true);
+field.addEventListener('input',()=>{if(phase==='input'&&captureStarted!==undefined)syncSamples.push(performance.now()-captureStarted);});
+const percentile=(values,p)=>{const sorted=[...values].sort((a,b)=>a-b);return sorted[Math.max(0,Math.ceil(sorted.length*p)-1)]??0;};
+window.memoryPerformance={
+  ready:true,
+  async prepare(){
+    await frame();field.scrollIntoView({block:'center'});field.focus();field.setSelectionRange(field.value.length,field.value.length);
+    await frame();baseline=snapshot();inputStarted=performance.now();phase='input';return{entries:entries.length,historyPerEntry:5,domNodes,mountMs,baseline};
+  },
+  async settle(expected){if(inFlight)await inFlight;check(samples.length===expected,`输入样本不完整：${samples.length}/${expected}`);return samples.length;},
+  async finish(){
+    check(!inFlight,'最后一个输入尚未完成');inputEnded=performance.now();phase='finished';
+    await task();await task();
+    if(observer)for(const entry of observer.takeRecords())longTasks.push({startTime:entry.startTime,duration:entry.duration});
+    const derived=delta(snapshot(),baseline),inputLongTasks=longTasks.filter(entry=>entry.duration>50&&entry.startTime<inputEnded&&entry.startTime+entry.duration>inputStarted);
+    check(derived.groupRebuilds===0,'普通输入发生全表分组重建');check(derived.idMapRebuilds===0,'普通输入重建 ID Map');check(derived.recallSetRebuilds===0,'普通输入重建召回 Set');
+    check(derived.historyFormats===0,'收起历史在输入时被格式化');check(derived.rowSyncs===samples.length,'普通输入同步了额外行');
+    check(document.querySelector('.km-item textarea')===field&&document.activeElement===field,'输入节点或焦点丢失');
+    check(controller.entry('mock-0').content===field.value&&field.value.startsWith(initialValue),'输入状态未同步');
+    const result={entries:entries.length,historyPerEntry:5,samples:samples.length,domNodes,mountMs,
+      inputMs:{p50:percentile(samples,.5),p95:percentile(samples,.95),max:Math.max(...samples)},
+      syncMs:{p50:percentile(syncSamples,.5),p95:percentile(syncSamples,.95),max:Math.max(...syncSamples)},
+      longTasks:{supported:!!observer,inputOver50ms:inputLongTasks.length,inputMaxMs:Math.max(0,...inputLongTasks.map(entry=>entry.duration)),totalOver50ms:longTasks.filter(entry=>entry.duration>50).length},
+      derived,firstInputDerived:firstInput,target:{p95Ms:16,met:percentile(samples,.95)<16},
+      metric:'可信 input 事件处理开始至下一次 requestAnimationFrame；sync 为同次输入事件同步处理。时序仅报告，不设机器相关通过门槛。'};
+    document.getElementById('results').textContent=JSON.stringify(result,null,2);return result;
+  },
+  async verifyHistory(){const details=row.querySelector('details'),before=diagnostics.historyFormats??0;check(details.querySelector('p').textContent==='','历史提前格式化');
+    details.open=true;await task();check((diagnostics.historyFormats??0)===before+1,'首次展开未格式化历史');
+    details.open=false;await task();details.open=true;await task();check((diagnostics.historyFormats??0)===before+1,'重复展开未命中历史缓存');return true;},
+  async verifyPaging(){
+    const firstValue=controller.entry('mock-0').content;
+    check(document.querySelectorAll('.km-item').length===100,'首屏未限制100条');
+    document.querySelector('.km-page-next').click();
+    const second=document.querySelector('.km-item');check(second.dataset.id==='mock-100','翻页位置错误');
+    const input=second.querySelector('textarea');input.value='第二页保留的草稿';input.dispatchEvent(new Event('input',{bubbles:true}));
+    document.querySelector('.km-page-previous').click();
+    check(document.querySelector('.km-item textarea').value===firstValue,'翻页丢失第一页草稿');
+    check(controller.entry('mock-100').content==='第二页保留的草稿'&&controller.getState().entries.length===2000,'翻页丢失完整草稿');
+    check(document.querySelectorAll('.km-item').length===100,'翻页后DOM无限增长');return true;
+  },
+  stop(){observer?.disconnect();dispose();controller.stop();},
+};
+</script></body></html>

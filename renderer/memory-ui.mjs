@@ -12,6 +12,7 @@ export const MEMORY_CSS = `
 .knowstack-editor .km-highlight{border-color:#b78320;box-shadow:inset 3px 0 #b78320}.knowstack-editor .km-highlight::before{content:'疑似过时 · 请核对后处理';display:block;color:var(--text-primary,#735012);font-size:12px;margin-bottom:8px}.knowstack-editor .km-body{overflow-wrap:anywhere}
 @media(max-width:480px){.knowstack-editor-backdrop{padding:10px}.knowstack-editor{max-height:calc(100dvh - 20px);border-radius:15px}.knowstack-editor header{padding:18px 16px 12px}.knowstack-editor .km-body{padding:0 16px}.knowstack-editor footer{padding:14px 16px 18px}.knowstack-editor .km-footer-row{align-items:flex-start;flex-direction:column}.knowstack-editor .km-buttons{align-self:flex-end}.knowstack-editor .km-item{padding:8px}.knowstack-editor .km-item-head{gap:5px}}
 .knowstack-editor-backdrop.km-docked{position:relative;inset:auto;display:flex;align-items:flex-start;padding:0;background:none;height:100%;min-height:0;pointer-events:auto}.km-docked .knowstack-editor{width:100%;height:auto;max-height:100%;border:0;border-radius:0;box-shadow:none;background:var(--bg-primary,var(--bg-elevated,#f7fbff));font-size:13px}.km-docked .knowstack-editor header{padding:16px 16px 12px;flex:none}.km-docked .knowstack-editor h2{font-size:16px;margin-bottom:4px}.km-docked .km-body{padding:0 16px;flex:initial}.km-docked .km-close,.km-docked .km-cancel{display:none}.km-docked .knowstack-editor footer{padding:12px 16px;gap:8px;flex:none;border-top:1px solid var(--border-color,#d7e6ef)}.km-docked .km-footer-row{flex-direction:row;align-items:center;flex-wrap:wrap;gap:8px}.km-docked .km-buttons{margin-left:auto;align-self:center}.km-docked .km-item{border-radius:8px;padding:8px}.km-docked .km-item-head{gap:6px}.km-docked .km-number{display:none}.km-docked .km-item input{padding:6px 8px;font-weight:600;border-radius:6px}.km-docked .km-item textarea{font-size:13px;min-height:112px;border-radius:6px;padding:8px}.km-docked .km-toolbar{flex-wrap:wrap;gap:6px}.km-docked .km-tools{gap:12px}.knowstack-editor .km-delete{width:28px;height:28px;padding:6px;border-radius:5px;display:inline-flex;align-items:center;justify-content:center}.knowstack-editor .km-delete:hover{background:var(--bg-tertiary,#e0eaf2);color:var(--danger-color,#c44545)}.knowstack-editor .km-delete svg{width:16px;height:16px}.km-docked .knowstack-confirm-backdrop{position:absolute;z-index:2;padding:12px}.km-docked .knowstack-memory-confirm{max-height:100%;padding:16px}.km-mode-panel{display:grid;gap:9px;padding:12px 0;border-block:1px solid var(--border-color,#d7e6ef);margin-bottom:12px}.km-mode-row{display:flex;align-items:center;justify-content:space-between;gap:12px}.km-mode-switch{flex:none;width:36px;height:21px;padding:3px!important;border:0;border-radius:12px;background:var(--text-muted,#9baebe)}.km-mode-switch[aria-checked=true]{background:var(--accent-color,#117bb4)}.km-mode-switch span{display:block;width:15px;height:15px;background:white;border-radius:50%}.km-mode-switch[aria-checked=true] span{transform:translateX(15px)}.km-mode-hint{font-size:11px!important}.km-docked .km-project select{font-size:12px}.km-docked .km-status{overflow-wrap:anywhere;flex:1 1 160px}.km-docked .km-save{border-radius:6px}
+.knowstack-editor .km-pagination{display:flex;align-items:center;justify-content:center;gap:12px;margin:12px 0}.knowstack-editor .km-pagination button{padding:5px 10px;border:1px solid var(--border-color,#d7e6ef);border-radius:6px;background:var(--bg-secondary,#edf5fb)}.knowstack-editor .km-page-info{font-size:12px;color:var(--text-secondary,#527089)}
 .km-docked .km-icon-action{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;padding:4px;border-radius:5px}.km-docked .km-icon-action svg{width:16px;height:16px}.km-docked .km-icon-action:hover{background:var(--bg-tertiary,#e0eaf2)}
 .knowstack-editor .km-validation{font-size:11px;margin-top:6px;color:var(--danger-color,#a33b32)}.knowstack-editor .km-counts{font-size:11px;margin-top:5px;color:var(--text-secondary,#527089)}.knowstack-editor [aria-invalid=true]{border-color:var(--danger-color,#a33b32)}
 .knowstack-editor .km-governance{font-size:11px;margin:0 0 8px;color:var(--text-secondary,#527089);overflow-wrap:anywhere}
@@ -22,7 +23,7 @@ export const MEMORY_CSS = `
 .knowstack-editor .km-govern{min-height:28px;padding:3px 8px;border:1px solid var(--ks-line,var(--border-color,#d7e6ef));border-radius:5px;background:transparent;font-size:12px}.knowstack-editor .km-govern:hover:not(:disabled){background:var(--ks-input,var(--bg-tertiary,#e0eaf2))}
 .knowstack-editor [hidden]{display:none}
 `;
-export const GOVERNANCE_STATUS_LABELS = { confirmed: '已确认', candidate: '候选 · 待审核', rejected: '已拒绝', revoked: '已撤回', applied: '已应用的更新提案', unverified: '待核验', deprecated: '已弃用，仅供查阅' };
+export const GOVERNANCE_STATUS_LABELS = { confirmed: '已确认', candidate: '已保存为候选 · 尚未生效', rejected: '已拒绝 · 保留审核记录', revoked: '已撤回', applied: '已应用的更新提案', unverified: '待核验的旧条目', deprecated: '已弃用，仅供查阅' };
 export const EVIDENCE_STATUS_LABELS = { verified: '已核验', missing: '缺失', unverified: '待核验' };
 const MEMORY_FILTERS = [
   { key: 'active', label: '启用', empty: '还没有记忆。点击“添加记忆”开始。' },
@@ -39,10 +40,28 @@ export function governanceSummary(governance) {
   return parts.join(' · ');
 }
 
-export function mountMemoryEditor(container, controller, onClose, doc = document, { inline = false, modes, onConfirmationChange } = {}) {
+export function mountMemoryEditor(container, controller, onClose, doc = document, { inline = false, modes, onConfirmationChange, diagnostics } = {}) {
   const previousFocus = doc.activeElement;
   let disposed = false; let signature = ''; let unsubscribe; let unsubscribeModes; let pendingConfirmation = null; let focusedReminder = false;
   const rows = new Map(); let previousEntries; let filter = 'active'; let shownProject;
+  let derived, previousProjects, projectOptions = new Map(), rowFlags, pageIndex = 0;
+  const PAGE_SIZE = 100;
+  const count = name => { if (diagnostics) diagnostics[name] = (diagnostics[name] ?? 0) + 1; };
+  const describeLink = id => derived.all.has(id) ? `${derived.all.get(id).title || '未命名记忆'}（${id}）` : `已移除（${id}）`;
+  const deprecationDetails = event => [event?.reason && `原因：${event.reason}`, event?.at && `弃用时间：${event.at}`,
+    event?.supersededBy && `替代记忆：${describeLink(event.supersededBy)}`].filter(Boolean);
+  const formatHistory = controls => {
+    if (!controls.revisions.open) return;
+    const governance = controls.governanceValue, history = governance?.history ?? [];
+    const key = `${governance?.revision ?? ''}:${history.length}:${history.at(-1)?.revision ?? ''}:${controls.linkVersion ?? 0}`;
+    if (controls.historySource === history && controls.historyKey === key) return;
+    const text = history.map(revision => [
+      `修订 ${revision.revision} · ${GOVERNANCE_STATUS_LABELS[revision.status] ?? revision.status}`,
+      revision.title, revision.content, ...deprecationDetails(revision.deprecation),
+    ].filter(Boolean).join('\n')).join('\n\n');
+    if (controls.revisionText.textContent !== text) controls.revisionText.textContent = text;
+    controls.historySource = history; controls.historyKey = key; count('historyFormats');
+  };
   const el = (tag, className, text) => {
     const node = doc.createElement(tag); if (className) node.className = className;
     if (text !== undefined) node.textContent = text; return node;
@@ -76,7 +95,10 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
   const toolbar = el('div', 'km-toolbar'); const tools = el('div', 'km-tools');
   const refresh = button('km-link km-refresh', '重新读取', () => mayDiscard(() => { void controller.load(controller.getState().projectKey); }));
   const add = button('km-link km-add', '＋ 添加记忆', () => {
-    controller.add(); list.lastElementChild?.querySelector('input')?.focus(); list.lastElementChild?.scrollIntoView({ block: 'nearest' });
+    const before = controller.getState().entries.length;
+    controller.add();
+    if (controller.getState().entries.length > before) { pageIndex = Math.floor((derived.groups.active.length - 1) / PAGE_SIZE); render(controller.getState()); }
+    list.lastElementChild?.querySelector('input')?.focus(); list.lastElementChild?.scrollIntoView({ block: 'nearest' });
   });
   if (inline) {
     for (const [node, label, paths] of [[refresh, '重新读取', ['M20 7v5h-5','M4 17v-5h5','M6 7a7 7 0 0 1 11.5-1.5L20 8','M4 16l2.5 2.5A7 7 0 0 0 18 17']], [add, '添加记忆', ['M12 5v14','M5 12h14']]]) {
@@ -91,7 +113,7 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
   const results = el('div', 'km-results'); results.id = `knowstack-memory-results-${++editorId}`;
   results.setAttribute('role', 'tabpanel'); results.tabIndex = 0;
   const tabs = MEMORY_FILTERS.map(({ key, label }, index) => {
-    const activate = () => { filter = key; render(controller.getState()); };
+    const activate = () => { filter = key; pageIndex = 0; render(controller.getState()); };
     const tab = button(`km-filter km-filter-${key}`, '', activate);
     const total = el('span', 'km-filter-count', '0');
     tab.id = `${results.id}-${key}`; tab.setAttribute('role', 'tab'); tab.setAttribute('aria-controls', results.id);
@@ -107,7 +129,11 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
   });
   tools.append(refresh, add); toolbar.append(filterBar, tools);
   const list = el('ol', 'km-list'); const empty = el('p', 'km-empty');
-  results.append(list, empty);
+  const pagination = el('div', 'km-pagination'); pagination.setAttribute('role', 'group'); pagination.setAttribute('aria-label', '记忆列表分页');
+  const changePage = delta => { if (controller.getState().busy) return; pageIndex += delta; render(controller.getState()); results.scrollTop = 0; };
+  const previousPage = button('km-page-previous', '上一页', () => changePage(-1));
+  const pageInfo = el('span', 'km-page-info'), nextPage = button('km-page-next', '下一页', () => changePage(1));
+  pagination.append(previousPage, pageInfo, nextPage); results.append(list, empty, pagination);
   const error = el('p', 'km-error'); error.setAttribute('role', 'alert');
   body.append(projectRow);
   if (modes) {
@@ -166,68 +192,91 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
     });
   }
   const render = state => {
-    const optionsKey = JSON.stringify(state.projects.map(p => [p.key, p.name, p.path]));
-    if (select.dataset.options !== optionsKey) {
-      select.replaceChildren(...state.projects.map(p => { const option = el('option', '', `${p.name} — ${p.path}`); option.value = p.key; return option; }));
-      select.dataset.options = optionsKey;
+    if (previousProjects !== state.projects) {
+      const optionsKey = JSON.stringify(state.projects.map(p => [p.key, p.name, p.path]));
+      if (select.dataset.options !== optionsKey) {
+        select.replaceChildren(...state.projects.map(p => { const option = el('option', '', `${p.name} — ${p.path}`); option.value = p.key; return option; }));
+        select.dataset.options = optionsKey; count('projectOptionRebuilds');
+      }
+      previousProjects = state.projects; projectOptions = new Map(state.projects.map(project => [project.key, project]));
     }
     select.value = state.projectKey; select.disabled = state.following || state.busy || !state.projects.length;
-    const project = state.projects.find(p => p.key === state.projectKey); path.textContent = (inline ? project?.name : project?.path) ?? '';
-    if (shownProject !== state.projectKey) { shownProject = state.projectKey; filter = 'active'; }
-    const allEntries = new Map(state.entries.map(entry => [entry.id, entry]));
+    const project = projectOptions.get(state.projectKey); path.textContent = (inline ? project?.name : project?.path) ?? '';
+    const projectChanged = shownProject !== state.projectKey;
+    if (projectChanged) { shownProject = state.projectKey; filter = 'active'; pageIndex = 0; }
     const governanceOf = entry => entry.governance ?? state.governance?.[entry.id];
-    const recall = new Set(state.recallIds ?? state.entries.filter(entry => ['confirmed', 'unverified', undefined].includes(governanceOf(entry)?.status)).map(entry => entry.id));
-    const groupOf = entry => governanceOf(entry)?.status === 'deprecated' ? 'deprecated' : recall.has(entry.id) ? 'active' : 'other';
-    const groups = { active: [], deprecated: [], other: [] };
-    for (const entry of state.entries) groups[groupOf(entry)].push(entry);
+    // 结构/治理变化才派生全表；普通输入只替换 changedIds 的 Map 值。
+    const rebuild = !derived || projectChanged || derived.listVersion !== state.listVersion || derived.governanceVersion !== state.governanceVersion ||
+      derived.governance !== state.governance || derived.recallIds !== state.recallIds || state.listVersion === undefined && previousEntries !== state.entries;
+    const touched = new Set();
+    if (rebuild) {
+      const all = new Map(state.entries.map(entry => [entry.id, entry])); count('idMapRebuilds');
+      const recall = new Set(state.recallIds ?? state.entries.filter(entry => ['confirmed', 'unverified', undefined, null].includes(governanceOf(entry)?.status)).map(entry => entry.id)); count('recallSetRebuilds');
+      const groups = { active: [], deprecated: [], other: [] }, membership = new Map(), links = new Map();
+      const link = (target, id) => { if (!target) return; if (!links.has(target)) links.set(target, new Set()); links.get(target).add(id); };
+      for (const entry of state.entries) {
+        const governance = governanceOf(entry);
+        const group = governance?.status === 'deprecated' ? 'deprecated' : recall.has(entry.id) ? 'active' : 'other';
+        groups[group].push(entry.id); membership.set(entry.id, group);
+        link(governance?.supersedes ?? entry.supersedes, entry.id); link(governance?.deprecation?.supersededBy, entry.id);
+        for (const revision of governance?.history ?? []) link(revision.deprecation?.supersededBy, entry.id);
+      }
+      count('groupRebuilds');
+      derived = { all, recall, groups, membership, links, serial: (derived?.serial ?? 0) + 1,
+        listVersion: state.listVersion, governanceVersion: state.governanceVersion, governance: state.governance, recallIds: state.recallIds };
+    } else if (previousEntries !== state.entries) {
+      const ids = state.changedIds ?? state.entries.map(entry => entry.id);
+      for (const id of ids) {
+        const previous = derived.all.get(id), entry = controller.entry?.(id) ?? state.entries.find(item => item.id === id);
+        if (!entry) continue;
+        derived.all.set(id, entry); touched.add(id);
+        if (previous?.title !== entry.title) for (const linkedId of derived.links.get(id) ?? []) {
+          touched.add(linkedId);
+          const linked = rows.get(linkedId); if (linked) linked.linkVersion = (linked.linkVersion ?? 0) + 1;
+        }
+      }
+    }
+    const { all, recall, groups, membership } = derived;
     const activeTab = tabs.find(tab => tab.key === filter).tab;
     for (const { tab, total, key, label } of tabs) {
       const length = groups[key].length;
       if (total.textContent !== String(length)) total.textContent = String(length);
       tab.setAttribute('aria-label', `${label}，${length} 条记忆`);
-      tab.setAttribute('aria-selected', String(key === filter));
-      tab.tabIndex = key === filter ? 0 : -1;
+      tab.setAttribute('aria-selected', String(key === filter)); tab.tabIndex = key === filter ? 0 : -1;
       tab.disabled = state.busy || !state.loaded || !state.projectKey;
     }
     results.setAttribute('aria-labelledby', activeTab.id);
-    const visible = groups[filter];
-    const next = `${state.projectKey}:${filter}:${state.listVersion ?? visible.map(entry => entry.id).join('|')}`;
-    const describeLink = id => allEntries.has(id) ? `${allEntries.get(id).title || '未命名记忆'}（${id}）` : `已移除（${id}）`;
+    const matching = groups[filter], pageCount = Math.max(1, Math.ceil(matching.length / PAGE_SIZE));
+    if (!focusedReminder && state.highlightId && matching.includes(state.highlightId)) pageIndex = Math.floor(matching.indexOf(state.highlightId) / PAGE_SIZE);
+    pageIndex = Math.min(Math.max(0, pageIndex), pageCount - 1);
+    const pageStart = pageIndex * PAGE_SIZE, visible = matching.slice(pageStart, pageStart + PAGE_SIZE);
+    pagination.hidden = pageCount === 1; previousPage.disabled = state.busy || pageIndex === 0; nextPage.disabled = state.busy || pageIndex + 1 >= pageCount;
+    pageInfo.textContent = `第 ${pageIndex + 1} / ${pageCount} 页 · 共 ${matching.length} 条`;
+    const next = `${state.projectKey}:${filter}:${derived.serial}:${pageIndex}`;
     const structure = signature !== next;
     const sync = (entry, controls) => {
+      count('rowSyncs');
       const issues = controller.validation?.(entry.id) ?? {};
-      if (controls.title.value !== entry.title) controls.title.value = entry.title;
-      if (controls.content.value !== entry.content) controls.content.value = entry.content;
-      const governance = governanceOf(entry);
-      const group = groupOf(entry);
+      if (!controls.titleComposing && controls.title.value !== entry.title) controls.title.value = entry.title;
+      if (!controls.contentComposing && controls.content.value !== entry.content) controls.content.value = entry.content;
+      const governance = governanceOf(entry), group = membership.get(entry.id);
+      controls.governanceValue = governance;
       controls.badge.dataset.state = group;
       controls.badge.textContent = group === 'active' ? '启用' : group === 'deprecated' ? '已弃用' : ['confirmed', 'unverified'].includes(governance?.status) ? '未启用' : GOVERNANCE_STATUS_LABELS[governance?.status] ?? '未启用';
-      controls.governance.textContent = governanceSummary(governance);
-      controls.governance.hidden = !controls.governance.textContent;
-      const deprecationDetails = event => [event?.reason && `原因：${event.reason}`, event?.at && `弃用时间：${event.at}`,
-        event?.supersededBy && `替代记忆：${describeLink(event.supersededBy)}`].filter(Boolean);
-      const details = [...deprecationDetails(governance?.deprecation)];
-      const predecessor = governance?.supersedes ?? entry.supersedes;
+      controls.governance.textContent = governanceSummary(governance); controls.governance.hidden = !controls.governance.textContent;
+      const details = deprecationDetails(governance?.deprecation), predecessor = governance?.supersedes ?? entry.supersedes;
       if (predecessor) details.push(`前序记忆：${describeLink(predecessor)}`);
       const successor = governance?.deprecation?.supersededBy;
       if (recall.has(successor)) details.push('替代记忆仍为当前结论，处理后才能恢复。');
-      controls.deprecation.textContent = details.join('\n');
-      controls.deprecation.hidden = details.length === 0;
-      const revisions = governance?.history ?? [];
-      controls.revisions.hidden = revisions.length === 0;
-      const revisionText = revisions.map(revision => [
-        `修订 ${revision.revision} · ${GOVERNANCE_STATUS_LABELS[revision.status] ?? revision.status}`,
-        revision.title, revision.content, ...deprecationDetails(revision.deprecation),
-      ].filter(Boolean).join('\n')).join('\n\n');
-      if (controls.revisionText.textContent !== revisionText) controls.revisionText.textContent = revisionText;
+      controls.deprecation.textContent = details.join('\n'); controls.deprecation.hidden = details.length === 0;
+      controls.revisions.hidden = !governance?.history?.length;
+      formatHistory(controls);
       const current = group === 'active';
       controls.title.readOnly = controls.content.readOnly = !current;
       const action = current ? 'deprecate' : governance?.status === 'deprecated' ? 'restore' : null;
-      controls.action = action;
-      controls.restoreBlocked = action === 'restore' && recall.has(successor);
+      controls.action = action; controls.restoreBlocked = action === 'restore' && recall.has(successor);
       controls.govern.hidden = !state.canGovern || !action;
-      const label = action === 'restore' ? '恢复启用' : '弃用';
-      controls.govern.textContent = label;
+      const label = action === 'restore' ? '恢复启用' : '弃用'; controls.govern.textContent = label;
       controls.govern.setAttribute('aria-label', `${label}记忆：${entry.title || '未命名记忆'}`);
       controls.title.setCustomValidity(issues.title ?? ''); controls.content.setCustomValidity(issues.content ?? '');
       controls.title.setAttribute('aria-invalid', String(!!issues.title)); controls.content.setAttribute('aria-invalid', String(!!issues.content));
@@ -237,51 +286,70 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
     if (structure) {
       const active = doc.activeElement, focused = [...rows.values()].find(controls => controls.row.contains(active));
       signature = next;
-      const ids = new Set(visible.map(entry => entry.id));
+      const ids = new Set(visible);
       for (const [id, controls] of rows) if (!ids.has(id)) { controls.row.remove(); rows.delete(id); }
-      visible.forEach((entry, i) => {
-        let controls = rows.get(entry.id);
+      visible.forEach((id, i) => {
+        const entry = all.get(id); let controls = rows.get(id);
         if (!controls) {
-          const row = el('li', entry.id === state.highlightId ? 'km-item km-highlight' : 'km-item'); row.dataset.id = entry.id;
+          const row = el('li', id === state.highlightId ? 'km-item km-highlight' : 'km-item'); row.dataset.id = id;
           const head = el('div', 'km-item-head'), title = el('input'); title.type = 'text'; title.placeholder = '记忆标题';
-          title.addEventListener('input', () => controller.update(entry.id, 'title', title.value));
-          const remove = button('km-delete', '', () => requestConfirmation(`从草稿中删除“${title.value || '未命名记忆'}”？点击“保存记忆”后将从项目记忆中物理删除。`, () => controller.remove(entry.id), '物理删除记忆'));
+          title.addEventListener('input', () => controller.update(id, 'title', title.value));
+          title.addEventListener('compositionstart', () => { controls.titleComposing = true; });
+          title.addEventListener('compositionend', () => { controls.titleComposing = false; controller.update(id, 'title', title.value); });
+          const remove = button('km-delete', '', () => requestConfirmation(`从草稿中删除“${title.value || '未命名记忆'}”？点击“保存记忆”后将从项目记忆中物理删除。`, () => controller.remove(id), '物理删除记忆'));
           const trash = doc.createElementNS('http://www.w3.org/2000/svg','svg');
           for (const [key, value] of Object.entries({viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':'1.75','stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'})) trash.setAttribute(key,value);
           for (const d of ['M3 6h18','M19 6l-1 14H6L5 6','M9 6V3h6v3','M10 10v7','M14 10v7']) { const p = doc.createElementNS('http://www.w3.org/2000/svg','path'); p.setAttribute('d',d); trash.append(p); } remove.append(trash);
           const number = el('span', 'km-number'), content = el('textarea'); content.placeholder = '需要此项目记住的内容';
-          content.addEventListener('input', () => controller.update(entry.id, 'content', content.value));
+          content.addEventListener('input', () => controller.update(id, 'content', content.value));
+          content.addEventListener('compositionstart', () => { controls.contentComposing = true; });
+          content.addEventListener('compositionend', () => { controls.contentComposing = false; controller.update(id, 'content', content.value); });
           const counts = el('p', 'km-counts'), validation = el('p', 'km-validation'); validation.setAttribute('aria-live','polite');
           const meta = el('div', 'km-item-meta'), badge = el('span', 'km-state'), rowActions = el('div', 'km-item-actions');
           const governance = el('p', 'km-governance'), deprecation = el('p', 'km-details');
-          const revisions = el('details', 'km-details'), revisionText = el('p');
-          revisions.append(el('summary', '', '修订历史'), revisionText);
+          const revisions = el('details', 'km-details'), revisionText = el('p'); revisions.append(el('summary', '', '修订历史'), revisionText);
+          revisions.addEventListener('toggle', () => formatHistory(controls));
           const govern = button('km-govern', '', () => {
             const action = controls.action, label = govern.textContent;
-            if (govern.disabled || !action) return;
+            if (govern.disabled || !action || controller.getState().dirty || controller.getState().busy || controller.getState().needsRefresh) return;
             const outcome = action === 'restore' ? '恢复后，这条记忆将重新参与项目召回。' : '弃用后，这条记忆将退出项目召回，历史会保留。';
-            requestConfirmation(`${label}“${title.value || '未命名记忆'}”？${outcome}`, () => { void controller.govern(action, entry.id); }, label);
+            requestConfirmation(`${label}“${title.value || '未命名记忆'}”？${outcome}`, () => { void controller.govern(action, id); }, label);
           });
-          rowActions.append(govern, remove); meta.append(badge, rowActions);
-          head.append(number, title); row.append(meta, head, governance, content, counts, validation, deprecation, revisions);
-          controls = { row, title, content, remove, number, counts, validation, governance, deprecation, revisions, revisionText, govern, badge, index: i }; rows.set(entry.id, controls);
+          rowActions.append(govern, remove); meta.append(badge, rowActions); head.append(number, title);
+          row.append(meta, head, governance, content, counts, validation, deprecation, revisions);
+          controls = { row, title, content, remove, number, counts, validation, governance, deprecation, revisions, revisionText, govern, badge, index: i }; rows.set(id, controls);
         }
-        controls.index = i; controls.number.textContent = String(i + 1);
-        controls.title.setAttribute('aria-label', `第 ${i + 1} 条记忆标题`); controls.content.setAttribute('aria-label', `第 ${i + 1} 条记忆正文`);
-        controls.remove.setAttribute('aria-label', `物理删除第 ${i + 1} 条记忆`); controls.remove.title = `物理删除第 ${i + 1} 条记忆`;
+        if (projectChanged) { controls.titleComposing = false; controls.contentComposing = false; }
+        controls.index = i; controls.number.textContent = String(pageStart + i + 1);
+        controls.title.setAttribute('aria-label', `第 ${pageStart + i + 1} 条记忆标题`); controls.content.setAttribute('aria-label', `第 ${pageStart + i + 1} 条记忆正文`);
+        controls.remove.setAttribute('aria-label', `物理删除第 ${pageStart + i + 1} 条记忆`); controls.remove.title = `物理删除第 ${pageStart + i + 1} 条记忆`;
         if (list.children[i] !== controls.row) list.insertBefore(controls.row, list.children[i] ?? null);
         sync(entry, controls);
       });
       if (focused && !active.isConnected) (list.children[Math.min(focused.index, list.children.length - 1)]?.querySelector('input') ?? activeTab).focus();
-    } else if (previousEntries !== state.entries) {
-      for (const id of state.changedIds ?? rows.keys()) {
-        const controls = rows.get(id); if (controls) sync(allEntries.get(id), controls);
-      }
-    }
-    for (const controls of rows.values()) {
-      controls.title.disabled = controls.content.disabled = controls.remove.disabled = state.busy || state.needsRefresh;
-      controls.govern.disabled = state.busy || state.dirty || state.needsRefresh || controls.restoreBlocked;
-      controls.govern.title = controls.restoreBlocked ? '替代记忆仍启用，暂不能恢复' : state.dirty ? '请先保存或放弃草稿' : controls.govern.textContent;
+    } else for (const id of touched) { const controls = rows.get(id); if (controls) sync(all.get(id), controls); }
+    const flags = `${!!state.busy}:${!!state.dirty}:${!!state.needsRefresh}`;
+    if (structure || rowFlags !== flags) {
+      count('disabledPasses');
+      const disabled = state.busy || state.needsRefresh;
+      const fieldFlags = `${!!state.busy}:${!!state.needsRefresh}`;
+      const fieldsChanged = structure || rowFlags?.split(':').filter((_, index) => index !== 1).join(':') !== fieldFlags;
+      const apply = controls => {
+        count('disabledRows');
+        if (fieldsChanged) {
+          if (controls.title.disabled !== disabled) controls.title.disabled = disabled;
+          if (controls.content.disabled !== disabled) controls.content.disabled = disabled;
+          if (controls.remove.disabled !== disabled) controls.remove.disabled = disabled;
+        }
+        if (!controls.govern.hidden) {
+          const governDisabled = disabled || state.dirty || controls.restoreBlocked;
+          if (controls.govern.disabled !== governDisabled) controls.govern.disabled = governDisabled;
+          const title = controls.restoreBlocked ? '替代记忆仍启用，暂不能恢复' : state.dirty ? '请先保存或放弃草稿' : controls.govern.textContent;
+          if (controls.govern.title !== title) controls.govern.title = title;
+        }
+      };
+      for (const control of rows.values()) apply(control);
+      rowFlags = flags;
     }
     previousEntries = state.entries;
     empty.hidden = state.loaded && state.projects.length > 0 && visible.length > 0;
@@ -295,7 +363,7 @@ export function mountMemoryEditor(container, controller, onClose, doc = document
     status.textContent = state.busy ? '正在处理，请勿关闭或重载插件…' : state.message || (state.dirty ? '有未保存的修改' : inline ? '' : state.following ? '自动跟随当前面板项目 · 不会自动保存' : '只读取，不会自动保存');
     if (state.pinned && !state.dirty && !state.busy && !state.message && !state.error) status.textContent = '已定位提醒所属项目';
     if (!focusedReminder && state.loaded && !state.busy && state.highlightId) {
-      const row = [...list.children].find(node => node.dataset.id === state.highlightId);
+      const row = rows.get(state.highlightId)?.row;
       if (row) { focusedReminder = true; row.scrollIntoView({ block: 'center' }); row.querySelector('input')?.focus(); }
     }
   };

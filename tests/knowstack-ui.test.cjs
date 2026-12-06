@@ -9,34 +9,51 @@ const root = path.join(__dirname, '..');
 const manifest = require('../manifest.json');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 
-async function rendererHarness(handler = async method => method === 'mode' ? {autoSave:false} : null, bridge, { poll = false } = {}) {
-  const {unwrapResult,STATUS_LABELS}=await import('../renderer/receipt-state.mjs');
+async function rendererHarness(handler = async method => method === 'mode' ? {autoSave:false} : null, bridge, { poll = false, capabilities, onConnect } = {}) {
+  const {unwrapResult,STATUS_LABELS,OPERATION_ERRORS}=await import('../renderer/receipt-state.mjs');
   const {SETTINGS_CSS}=await import('../renderer/settings-ui.mjs');
   const {createMemoryAccess}=await import('../renderer/memory-editor.mjs');
   const {MEMORY_CSS}=await import('../renderer/memory-ui.mjs');
   const {THEME_CSS}=await import('../renderer/theme.mjs');
+  const {notifyRendererChange}=await import('../renderer/view-client.mjs');
   const {makeOutdatedCard,makeOutdatedEntry,createReminderEditor,OUTDATED_CSS}=await import('../renderer/outdated-ui.mjs');
-  const source=fs.readFileSync(path.join(root,'renderer/knowstack.mjs'),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
+  const source=fs.readFileSync(path.join(root,'renderer/knowstack.mjs'),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'')
+    .replace("import('./legacy-native-worker.mjs')", 'loadLegacyNativeWorker()');
   const values=[]; const deps=new Map(); const cleanups=new Map(); const effects=[];
   let cursor=0; const timeouts=new Set(); const registrations=[]; let disposed=0; let updates=0; const calls=[];
+  let accessCreated=0,workerImports=0;
   const React={
     createElement:(type,props,...children)=>({type,props:props??{},children:children.flat()}),
     useState(initial){const i=cursor++;if(!(i in values))values[i]=typeof initial==='function'?initial():initial;return[values[i],v=>{updates++;values[i]=typeof v==='function'?v(values[i]):v;}];},
     useRef(initial){const i=cursor++;if(!(i in values))values[i]={current:initial};return values[i];},
     useEffect(fn,next){const i=cursor++;const previous=deps.get(i);if(!previous||next.some((v,n)=>v!==previous[n])){deps.set(i,next);effects.push(()=>{cleanups.get(i)?.();cleanups.set(i,fn());});}},
   };
-  const sandbox={module:{exports:{}},React,unwrapResult,STATUS_LABELS,SETTINGS_CSS,MEMORY_CSS,THEME_CSS,createMemoryAccess,makeOutdatedCard,makeOutdatedEntry,createReminderEditor,OUTDATED_CSS,
-    piDesktop:bridge,
-    runNativeJob:bridge ? (await import('../renderer/native-memory.mjs')).runNativeJob : async()=>{throw new Error('No native job expected in UI-only tests');},
-    console,
+  const timers={
     setTimeout(fn,ms){const timer={fn(){timeouts.delete(timer);return fn();},ms,unref(){}};timeouts.add(timer);return timer;},
     clearTimeout(timer){timeouts.delete(timer);},
+  };
+  const sandbox={module:{exports:{}},React,unwrapResult,STATUS_LABELS,OPERATION_ERRORS,notifyRendererChange,SETTINGS_CSS,MEMORY_CSS,THEME_CSS,makeOutdatedCard,makeOutdatedEntry,createReminderEditor,OUTDATED_CSS,
+    piDesktop:bridge,console,...timers,
+    async loadLegacyNativeWorker(){
+      workerImports++;
+      const workerSource=fs.readFileSync(path.join(root,'renderer/legacy-native-worker.mjs'),'utf8').replace(/^import .*;\r?\n/gm,'').replace(/^export /gm,'');
+      const worker={module:{exports:{}},...timers,
+        createMemoryAccess(value){accessCreated++;return createMemoryAccess(value);},
+        runNativeJob:bridge ? (await import('../renderer/native-memory.mjs')).runNativeJob : async()=>{throw Error('No native job expected in UI-only tests');},
+      };
+      vm.runInNewContext(workerSource+'\nmodule.exports={startLegacyNativeWorker};',worker);
+      return worker.module.exports;
+    },
   };
   vm.runInNewContext(source+'\nmodule.exports={onLoad,onUnload,makeCard};',sandbox);
   const pi={
     dispatch:async(action,payload)=>{
       assert.equal(action,'plugin.call');calls.push(payload);
-      if(payload.method==='connect'){assert.equal(payload.args.version,manifest.version);return{lease:'lease'};}
+      if(payload.method==='connect'){
+        assert.equal(payload.args.version,manifest.version);
+        await onConnect?.({calls,timeouts,accessCreated:()=>accessCreated,workerImports:()=>workerImports});
+        return{lease:'lease',...(capabilities===undefined?{}:{capabilities})};
+      }
       if(payload.method==='next'&&!poll)return null;
       return handler(payload.method,payload.args);
     },
@@ -44,7 +61,7 @@ async function rendererHarness(handler = async method => method === 'mode' ? {au
     slots:{register(definition){registrations.push(definition);return()=>{disposed++;};}},
   };
   await sandbox.module.exports.onLoad(pi);
-  return {calls,timeouts,registrations,
+  return {calls,timeouts,registrations,accessCreated:()=>accessCreated,workerImports:()=>workerImports,
     runTimers(ms){for(const timer of [...timeouts])if(timer.ms===ms)timer.fn();},
     stateUpdates:()=>updates,
     render(props, tool='read_memory'){cursor=0;const registration=registrations.find(r=>tool==='entryExtra'?r.slot===tool:r.toolName===tool);let tree=registration.component(props);const expand=node=>{if(!node||typeof node!=='object')return node;if(typeof node.type==='function')return expand(node.type(node.props));return{...node,children:node.children.map(expand)};};tree=expand(tree);while(effects.length)effects.shift()();return tree;},
@@ -71,12 +88,40 @@ function deferred() {
 }
 const reviews=(r,action)=>r.calls.filter(c=>c.method==='review'&&c.args.action===action);
 
-test('governance statuses have distinct labels; candidates and revocations are not saved',async()=>{
+test('回执区分候选持久化、审核记录与旧条目待核验状态',async()=>{
   const {STATUS_LABELS}=await import('../renderer/receipt-state.mjs');
-  for(const status of ['confirmed','candidate','rejected','revoked','unverified'])assert.ok(STATUS_LABELS[status],`missing label for ${status}`);
-  assert.match(STATUS_LABELS.confirmed,/已确认/);assert.match(STATUS_LABELS.candidate,/候选.*尚未确认或保存/);
-  assert.match(STATUS_LABELS.rejected,/已拒绝/);assert.match(STATUS_LABELS.revoked,/已撤回/);assert.match(STATUS_LABELS.unverified,/待确认/);
-  assert.doesNotMatch(STATUS_LABELS.candidate,/已保存/);assert.doesNotMatch(STATUS_LABELS.revoked,/已保存/);
+  const {GOVERNANCE_STATUS_LABELS}=await import('../renderer/memory-ui.mjs');
+  for(const status of ['confirmed','candidate','rejected','revoked','unverified'])assert.ok(STATUS_LABELS[status]);
+  assert.match(STATUS_LABELS.confirmed,/已确认/);
+  assert.equal(STATUS_LABELS.candidate,'已保存为候选 · 尚未生效');assert.equal(STATUS_LABELS.awaiting_review,STATUS_LABELS.candidate);
+  assert.match(STATUS_LABELS.rejected,/已拒绝.*保留审核记录/);assert.match(STATUS_LABELS.revoked,/已撤回/);
+  assert.match(STATUS_LABELS.unverified,/操作结果待确认.*项目记忆/);assert.doesNotMatch(STATUS_LABELS.unverified,/原生/);
+  assert.match(GOVERNANCE_STATUS_LABELS.unverified,/待核验.*旧条目/);assert.notEqual(STATUS_LABELS.unverified,GOVERNANCE_STATUS_LABELS.unverified);
+});
+
+test('JSON 握手等待期间及加载完成后都不导入 worker、不创建原生队列、不领取或回报',async()=>{
+  const r=await rendererHarness(async()=>{throw Error('JSON UI 不应访问原生服务');},undefined,{
+    capabilities:{nativeWorker:false,backend:'json-file'},
+    async onConnect(state){
+      await tick();
+      assert.deepEqual(state.calls.map(call=>call.method),['connect']);
+      assert.equal(state.accessCreated(),0);assert.equal(state.workerImports(),0);assert.equal(state.timeouts.size,0);
+    },
+  });
+  try{
+    await tick();r.runTimers(0);r.runTimers(300);await tick();
+    assert.equal(r.calls.filter(call=>['next','authorize','report'].includes(call.method)).length,0);
+    assert.equal(r.accessCreated(),0);assert.equal(r.workerImports(),0);assert.equal(r.timeouts.size,0);
+  }finally{r.cleanup();}
+});
+
+test('稳定文件错误码在回执卡上提供可操作中文说明',async()=>{
+  const {OPERATION_ERRORS}=await import('../renderer/receipt-state.mjs');
+  const r=await rendererHarness();
+  try{for(const errorCode of ['JSON_FILE_TIMEOUT','JSON_FILE_BUSY','MEMORY_QUEUE_TIMEOUT','MEMORY_CANCELLED','PLUGIN_UNLOADED','MEMORY_STORAGE_LIMIT']){
+    const input=props({status:'failed',errorCode});r.render(input);const tree=r.render(input);
+    assert.ok(text(tree).includes(OPERATION_ERRORS[errorCode]));assert.doesNotMatch(text(tree),/回读验证成功/);
+  }}finally{r.cleanup();}
 });
 
 test('renderer loads only new cards, polls no write on load, disposes registrations',async()=>{
@@ -233,8 +278,8 @@ test('manual card shows exact content, not success; approve changes only after r
   });
   try {
     let tree=r.render(props(manual));await tick();tree=r.render(props(manual));
-    assert.match(text(tree),/待确认/);assert.ok(!text(tree).includes('回读验证成功'));assert.match(text(tree),/缓存结构升级/);
-    const approve=nodes(tree,'button').find(n=>text(n)==='保存这些记忆');assert.ok(approve);
+    assert.match(text(tree),/已保存为候选.*尚未生效/);assert.ok(!text(tree).includes('回读验证成功'));assert.match(text(tree),/缓存结构升级/);
+    const approve=nodes(tree,'button').find(n=>text(n)==='批准并启用');assert.ok(approve);
     await approve.props.onClick();tree=r.render(props(manual));
     assert.match(text(tree),/回读验证成功/);assert.equal(nodes(tree,'button').length,0);
     assert.equal(r.calls.filter(x=>x.method==='review'&&x.args.action==='approve').length,1);
@@ -244,7 +289,7 @@ test('reject uses the original session and removes approval controls',async()=>{
   const r=await rendererHarness(async(method,args)=>method==='mode'?{autoSave:false}:{...manual,status:args.action==='reject'?'rejected':'awaiting_review',items:[]});
   try{
     let tree=r.render(props(manual));await tick();tree=r.render(props(manual));
-    await nodes(tree,'button').find(n=>text(n)==='不保存').props.onClick();tree=r.render(props(manual));
+    await nodes(tree,'button').find(n=>text(n)==='拒绝候选').props.onClick();tree=r.render(props(manual));
     assert.match(text(tree),/已拒绝/);assert.equal(r.calls.find(x=>x.args.action==='reject').args.sessionId,'a');
   }finally{r.cleanup();}
 });
@@ -268,12 +313,12 @@ test('candidate governance card retains review buttons and sends batch/session/a
   });
   try{
     let tree=r.render(props(candidate));
-    assert.match(text(tree),/待确认.*尚未保存/);assert.doesNotMatch(text(tree),/回读验证成功/);
-    assert.deepEqual(nodes(tree,'button').map(n=>text(n)),['保存这些记忆','不保存']);
-    await nodes(tree,'button').find(n=>text(n)==='保存这些记忆').props.onClick();
+    assert.match(text(tree),/已保存为候选.*尚未生效/);assert.doesNotMatch(text(tree),/回读验证成功/);assert.match(text(tree),/拒绝候选会保留审核记录/);
+    assert.deepEqual(nodes(tree,'button').map(n=>text(n)),['批准并启用','拒绝候选']);
+    await nodes(tree,'button').find(n=>text(n)==='批准并启用').props.onClick();
     tree=r.render(props(candidate));assert.equal(nodes(tree,'button').length,2);
     assert.deepEqual(JSON.parse(JSON.stringify(r.calls.find(c=>c.method==='review'&&c.args.action==='approve').args)),{batchId:'batch',sessionId:'a',action:'approve',lease:'lease'});
-    await nodes(tree,'button').find(n=>text(n)==='不保存').props.onClick();
+    await nodes(tree,'button').find(n=>text(n)==='拒绝候选').props.onClick();
     const review=r.calls.find(c=>c.method==='review'&&c.args.action==='reject');
     assert.deepEqual(JSON.parse(JSON.stringify(review.args)),{batchId:'batch',sessionId:'a',action:'reject',lease:'lease'});
     const result=r.render(props(candidate));assert.equal(nodes(result,'button').length,0);assert.match(text(result),/已拒绝/);
@@ -290,9 +335,9 @@ test('普通候选的审批冲突保留拒绝入口并展示原因', async () =>
   try {
     const input = props(manual);
     const button = label => nodes(r.render(input), 'button').find(node => text(node) === label);
-    await button('保存这些记忆').props.onClick();
+    await button('批准并启用').props.onClick();
     assert.match(text(r.render(input)), /仍有冲突/);
-    await button('不保存').props.onClick();
+    await button('拒绝候选').props.onClick();
     assert.match(text(r.render(input)), /已拒绝/);
   } finally { r.cleanup(); }
 });
@@ -372,7 +417,7 @@ test('sidebar uses governance projected by the production editor and excludes it
     assert.deepEqual(savedPayload.map(item=>item.id),['id','candidate'],'当前视图保存不会丢弃隐藏候选');
     assert.deepEqual(deletedIds,[]);
     container.querySelector('.km-filter-other').fire('click');
-    assert.match(container.querySelector('.km-governance').textContent,/治理状态：候选/);
+    assert.match(container.querySelector('.km-governance').textContent,/治理状态：已保存为候选.*尚未生效/);
     assert.equal(container.querySelector('textarea').readOnly,true);
     container.querySelector('.km-filter-active').fire('click');
     const erase=container.querySelector('.km-delete');
@@ -463,7 +508,7 @@ test('new main registers only formal tools and forwards trusted context',async()
   await sandbox.module.exports.onUnload();assert.equal(stopped,1);assert.deepEqual(removed,manifest.contributes.agentTools.map(t=>t.name));
   await assert.rejects(sandbox.module.exports.onRendererCall('next',{}),/not loaded/);
 });
-test('sync renderer call resolves the session in the host and ignores renderer input', async () => {
+test('生产主入口拒绝旧 worker 与同步调用，不进入兼容服务', async () => {
   const calls = [];
   const source = fs.readFileSync(path.join(root, manifest.main), 'utf8');
   const realRequire = createRequire(path.join(root, manifest.main));
@@ -474,11 +519,12 @@ test('sync renderer call resolves the session in the host and ignores renderer i
   const sandbox = { module: { exports: {} }, require: name => name === './memory-service.js' ? { createService: () => fakeService } : realRequire(name),
     pi: { agent: { registerTool: async () => {}, unregisterTool: async () => {} }, session: { getActive: async () => state.active } } };
   vm.runInNewContext(source, sandbox); await sandbox.module.exports.onLoad();
-  await sandbox.module.exports.onRendererCall('sync', { sessionId: 'spoofed', lease: 'lease' });
-  assert.deepEqual(JSON.parse(JSON.stringify(calls)), [{ method: 'sync', args: { sessionId: 'real-session', lease: 'lease' } }]);
+  for(const method of ['next','report','authorize','sync']) {
+    await assert.rejects(sandbox.module.exports.onRendererCall(method,{sessionId:'spoofed',lease:'lease'}),/PLUGIN_METHOD_UNAVAILABLE/);
+  }
   state.active = { projectPath: 'd:/a' };
-  await assert.rejects(sandbox.module.exports.onRendererCall('sync', {}), /NO_PANEL_PROJECT/);
-  assert.equal(calls.length, 1, '无活动会话时不得进入服务层');
+  await assert.rejects(sandbox.module.exports.onRendererCall('sync', {}), /PLUGIN_METHOD_UNAVAILABLE/);
+  assert.equal(calls.length, 0, '旧生产入口不能到达兼容服务');
   await sandbox.module.exports.onUnload();
 });
 
@@ -658,7 +704,7 @@ test('late pre-action review replies and errors cannot replace approval or rejec
       try{
         r.render(p);await tick();r.runTimers(1000);await tick();
         const tree=r.render(p);
-        await nodes(tree,'button').find(n=>text(n)===(action==='approve'?'保存这些记忆':'不保存')).props.onClick();
+        await nodes(tree,'button').find(n=>text(n)===(action==='approve'?'批准并启用':'拒绝候选')).props.onClick();
         // 故意在下一次渲染/Effect 清理之前送达旧响应，覆盖真实的竞争窗口。
         if(late==='reply')old.resolve(manual);else old.reject(Error('late disconnect'));
         await tick();const after=r.render(p);
@@ -700,7 +746,7 @@ test('unmounted cards ignore late review queries and approval replies, including
     try{
       r.render(p);await tick();let act;
       if(action==='get')r.runTimers(1000);
-      else act=nodes(r.render(p),'button').find(n=>text(n)==='保存这些记忆').props.onClick();
+      else act=nodes(r.render(p),'button').find(n=>text(n)==='批准并启用').props.onClick();
       await tick();assert.equal(reviews(r,action).length,1);
       r.cleanup();const updates=r.stateUpdates();const calls=r.calls.length;
       if(outcome==='success')pending.resolve({...manual,status:'saved',items:[],saved:[lesson]});
@@ -723,7 +769,7 @@ test('an uncertain approval is never replayed by automatic or manual query retri
   const p=props(manual);
   try{
     r.render(p);await tick();
-    await nodes(r.render(p),'button').find(n=>text(n)==='保存这些记忆').props.onClick();
+    await nodes(r.render(p),'button').find(n=>text(n)==='批准并启用').props.onClick();
     assert.match(text(r.render(p)),/操作未确认.*不要重复提交/);
     r.runTimers(1000);await tick();let tree=r.render(p);
     assert.match(text(tree),/暂时无法查询/);

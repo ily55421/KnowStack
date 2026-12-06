@@ -1,4 +1,5 @@
 import { normalizePath } from './native-memory.mjs';
+import { subscribeRendererChanges } from './view-client.mjs';
 
 // One fixed read-only channel. A failed/malformed scan must never become an empty list.
 export async function scanProjects(bridge) {
@@ -28,10 +29,11 @@ export async function scanProjects(bridge) {
   return projects.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN') || a.path.localeCompare(b.path));
 }
 
-export function createProjectController({ bridge, call, schedule = setInterval, unschedule = clearInterval }) {
+export function createProjectController({ bridge, call, lazy = false, schedule = setInterval, unschedule = clearInterval }) {
   let stopped = false;
   let pending = null;
   let catalogKey;
+  let watching = false, timer = null, unsubscribe, scanEpoch = 0, scanSubscribers = 0;
   let state = { backend: 'auto', route: 'native', fallbackReason: null, autoSave: true, autoDelete: false, nativeConcurrency: 2, nativeReadTimeout: 30000, projects: [], loaded: false, busy: false, error: '', message: '', syncResult: null };
   const listeners = new Set();
   const publish = patch => {
@@ -50,32 +52,39 @@ export function createProjectController({ bridge, call, schedule = setInterval, 
     nativeReadTimeout: info?.nativeReadTimeout ?? info?.readTimeout ?? state.nativeReadTimeout,
   });
 
-  const refresh = () => {
+  const refresh = ({ background = false } = {}) => {
     if (stopped) return Promise.reject(new Error('Plugin unloaded'));
-    if (pending) return pending;
-    pending = (async () => {
+    if (background && !watching) return Promise.resolve(state);
+    if (pending && pending.epoch === scanEpoch) return pending.promise;
+    const operation = { epoch: scanEpoch };
+    const current = () => !stopped && (!background || watching && operation.epoch === scanEpoch);
+    operation.promise = (async () => {
       try {
         const projects = await scanProjects(bridge);
-        if (stopped) return state;
+        if (!current()) return state;
         const key = JSON.stringify(projects.map(project => [project.path, project.name, [...project.paths].sort()]));
         const value = await call('projects', key === catalogKey ? { action: 'get' } : { action: 'sync', projects });
+        if (!current()) return state;
         const backend = await call('backend', { action: 'get' });
+        if (!current()) return state;
         catalogKey = key;
         publish({ ...value, ...backend, ...shownRouting(backend), ...nativeOptions(backend), loaded: true, error: '' });
         return { ...value, ...backend, ...nativeOptions(backend) };
       } catch {
-        // 项目扫描失败不能阻断后端状态刷新，否则自动路由恢复后设置页会一直显示旧降级状态。
+        if (!current()) return state;
+        // 项目扫描失败时仍刷新后端；保留最后一次有效项目列表。
         try {
           const backend = await call('backend', { action: 'get' });
+          if (!current()) return state;
           publish({ ...backend, ...shownRouting(backend), ...nativeOptions(backend) });
         } catch { /* 宿主离线时保留最后一次有效状态 */ }
+        if (!current()) return state;
         publish({ error: '无法读取或同步项目列表。请检查宿主连接后点击“刷新”；现有设置未被清空。' });
         throw new Error('PROJECT_SYNC_FAILED');
-      } finally {
-        pending = null;
-      }
+      } finally { if (pending === operation) pending = null; }
     })();
-    return pending;
+    pending = operation;
+    return operation.promise;
   };
 
   let changeQueue = Promise.resolve();
@@ -133,24 +142,49 @@ export function createProjectController({ bridge, call, schedule = setInterval, 
     return next;
   };
 
-  const timer = schedule(() => { if (inFlight.size === 0) void refresh().catch(() => {}); }, 2000);
-  timer?.unref?.();
-  let unsubscribe;
-  const changed = bridge?.channels?.event?.sessionsChanged;
-  if (changed && typeof bridge.on === 'function') {
-    unsubscribe = bridge.on(changed, () => { if (inFlight.size === 0) void refresh().catch(() => {}); });
-  }
-  void refresh().catch(() => {});
+  const backgroundRefresh = () => { if (watching && inFlight.size === 0) void refresh({ background: true }).catch(() => {}); };
+  const release = () => {
+    watching = false; scanEpoch++;
+    if (timer !== null) unschedule(timer);
+    timer = null; unsubscribe?.(); unsubscribe = undefined;
+  };
+  const watch = () => {
+    if (stopped || watching) return;
+    watching = true;
+    timer = schedule(backgroundRefresh, lazy ? 15000 : 2000); timer?.unref?.();
+    const changed = bridge?.channels?.event?.sessionsChanged;
+    if (changed && typeof bridge.on === 'function') {
+      try { unsubscribe = bridge.on(changed, backgroundRefresh); } catch {}
+    }
+    backgroundRefresh();
+  };
+  const unsubscribeChanges = subscribeRendererChanges(change => {
+    if (stopped || change.kind !== 'settings') return;
+    if (listeners.size) publish({ modeVersion: (state.modeVersion ?? 0) + 1 });
+    backgroundRefresh();
+  });
+  if (!lazy) watch();
   return {
     refresh,
     getState: () => state,
-    subscribe(listener) { listeners.add(listener); listener(state); return () => listeners.delete(listener); },
+    subscribe(listener, { scan = true } = {}) {
+      if (stopped) return () => {};
+      listeners.add(listener); listener(state);
+      if (scan) { scanSubscribers++; watch(); }
+      let subscribed = true;
+      return () => {
+        if (!subscribed) return;
+        subscribed = false; listeners.delete(listener);
+        if (scan) scanSubscribers--;
+        if (lazy && scanSubscribers === 0 && watching) release();
+      };
+    },
     setBackend: backend => change({ action: 'backend', backend }),
     setDefault: (value, key = 'autoSave') => change({ action: 'default', [key]: value }),
     setServerUrl: url => change({ action: 'server', url }),
     setNativeOptions: ({ nativeConcurrency, nativeReadTimeout } = {}) => change({ action: 'native-options', nativeConcurrency, nativeReadTimeout }),
     setProject: (projectPath, value, key = 'autoSave') => change({ action: 'set', path: projectPath, [key]: value }),
     sync: () => change({ action: 'sync' }),
-    stop() { stopped = true; unschedule(timer); unsubscribe?.(); listeners.clear(); inFlight.clear(); },
+    stop() { if (stopped) return; stopped = true; release(); unsubscribeChanges(); listeners.clear(); inFlight.clear(); },
   };
 }

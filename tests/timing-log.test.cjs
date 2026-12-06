@@ -1,7 +1,7 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createTimingLog, sanitize, parse, DEFAULT_PATH, DEFAULT_MAX_LINES } = require('../timing-log.js');
+const { createTimingLog, sanitize, parse, DEFAULT_PATH, DEFAULT_MAX_LINES, DEFAULT_WRITE_TIMEOUT_MS } = require('../timing-log.js');
 
 // An in-memory stand-in for the host's `pi.fs`: read throws when the file is absent, exactly like a
 // first run or a workspace that was never opened.
@@ -17,6 +17,7 @@ const wait = (over = {}) => ({ kind: 'wait', at: 1000, operation: 'read', queueM
 const timing = (over = {}) => ({ kind: 'timing', at: 1000, key: 'sessionGet', ms: 4.2, ok: true, ...over });
 const bridge = (over = {}) => ({ kind: 'bridge', at: 1000, count: 2, totalMs: 9, failures: 1, since: 10, until: 20,
   byKey: [{ key: 'sessionGet', count: 2, totalMs: 9, maxMs: 5, failures: 1 }], ...over });
+const operation = (over = {}) => ({ kind: 'operation', at: 1000, backend: 'json-file', operation: 'search', phase: 'total', ms: 12.5, status: 'searched', ...over });
 
 test('timing log persists records, reloads them across instances and bounds the file', async () => {
   const fs = memoryFs();
@@ -129,6 +130,7 @@ test('timing log flushes on a timer and writes the last records on stop', async 
 test('timing log defaults are safe for a real workspace', () => {
   assert.equal(DEFAULT_PATH, '.knowstack/timings.jsonl');
   assert.equal(DEFAULT_MAX_LINES, 2000);
+  assert.equal(DEFAULT_WRITE_TIMEOUT_MS, 1000);
   const log = createTimingLog();
   assert.equal(log.status().path, DEFAULT_PATH);
   assert.equal(log.status().enabled, false);
@@ -246,4 +248,96 @@ test('diagnostic metadata is validated, tagged per load and preserved across rel
   for (const patch of [{ pendingReadJobs: -1 }, { pendingReadJobs: 0.5 }, { pendingReadJobs: Number.MAX_SAFE_INTEGER + 1 }, { lastReadStartedAt: 'PRIVATE' }]) assert.equal(sanitize(bridge(patch)), null);
   for (const pendingReadJobs of [3, 4, 5]) assert.equal(sanitize(bridge({ pendingReadJobs })).pendingReadJobs, pendingReadJobs);
   assert.deepEqual(sanitize(wait()), wait());
+});
+
+test('file operation log validates its fixed shape and strips content and arbitrary strings', async () => {
+  const fs = memoryFs();
+  const log = createTimingLog({ fs, flushMs: 0, pluginVersion: '0.9.25', instanceId: '12345678-1234-4234-8234-123456789abc' });
+  const safe = operation({ bytes: 256, entries: 3, cacheHit: false, errorCode: 'JSON_FILE_CONFLICT' });
+  const returned = log.append({ ...safe, content: 'PRIVATE_BODY', projectPath: 'PRIVATE_PATH', sessionId: 'PRIVATE_SESSION',
+    token: 'PRIVATE_TOKEN', title: 'PRIVATE_TITLE', arbitrary: 'PRIVATE_OTHER' });
+  assert.deepEqual(returned, safe);
+  returned.content = 'PRIVATE_MUTATION'; returned.operation = 'PRIVATE_OPERATION';
+  assert.deepEqual(log.records()[0], safe, 'append 返回值不能用于污染内部记录');
+  const stripped = sanitize(operation({ errorCode: 'PRIVATE unsafe error' }));
+  assert.equal(stripped.errorCode, undefined);
+  for (const patch of [{ backend: 'PRIVATE' }, { operation: 'PRIVATE' }, { phase: 'PRIVATE' }, { status: 'PRIVATE' },
+    { at: -1 }, { at: Infinity }, { at: '1' }, { ms: NaN }, { ms: -1 }, { ms: '1' },
+    { bytes: -1 }, { bytes: 1.1 }, { entries: Number.MAX_SAFE_INTEGER + 1 }, { entries: null }, { cacheHit: 'true' }]) {
+    assert.equal(sanitize(operation(patch)), null, JSON.stringify(patch));
+  }
+  assert.equal(sanitize(operation({ ms: Number.MAX_VALUE })).ms, Number.MAX_VALUE, '有限输入不能在舍入时溢出');
+  assert.deepEqual(sanitize(operation({ bytes: 0, entries: 0, cacheHit: true })), operation({ bytes: 0, entries: 0, cacheHit: true }));
+  log.append(wait()); log.append(timing()); log.append(bridge());
+  await log.stop();
+  const disk = fs.files.get(DEFAULT_PATH);
+  assert.doesNotMatch(disk, /PRIVATE|content|projectPath|sessionId|token|title|arbitrary/);
+  const restored = createTimingLog({ fs, flushMs: 0 });
+  await restored.load();
+  assert.deepEqual(restored.restored().map(r => r.kind), ['operation', 'wait', 'timing', 'bridge']);
+  assert.deepEqual(restored.records()[0], safe, '文件操作保持固定形状，旧 kind 的元数据兼容保留');
+});
+
+test('stop bounds a hanging write and never replays a late successful write', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const files = new Map(); let release, calls = 0;
+  const log = createTimingLog({ fs: { readText: async () => '', writeText: async (path, text) => {
+    calls += 1; await new Promise(resolve => { release = resolve; }); files.set(path, text);
+  } }, flushMs: 0, writeTimeoutMs: 100 });
+  await log.load(); log.append(operation());
+  const flushing = log.flush();
+  await new Promise(resolve => setImmediate(resolve));
+  log.append(operation({ at: 2000 }));
+  let finished = false;
+  const stopping = log.stop().then(result => { finished = true; return result; });
+  t.mock.timers.tick(99); await Promise.resolve();
+  assert.equal(finished, false);
+  t.mock.timers.tick(1);
+  assert.deepEqual(await Promise.all([flushing, stopping]), [false, false]);
+  assert.equal(log.status().enabled, false); assert.equal(log.status().reason, 'write_timeout');
+  assert.equal(log.records().length, 2, '未落盘记录仍可诊断');
+  assert.equal(calls, 1); assert.equal(files.size, 0, '超时结束等待，底层写入仍在途');
+  release(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(parse(files.get(DEFAULT_PATH), 10).length, 1, '迟到写入只持有原始快照');
+  assert.equal(await log.stop(), false); assert.equal(await log.flush(), false);
+  assert.equal(calls, 1, '迟到结算不能补刷或重放');
+  assert.equal(log.status().reason, 'write_timeout');
+});
+
+test('timed-out persistence stays unavailable before and after a late rejection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let rejectWrite, calls = 0;
+  const log = createTimingLog({ fs: { readText: async () => '', writeText: () => {
+    calls += 1; return new Promise((_resolve, reject) => { rejectWrite = reject; });
+  } }, flushMs: 0, writeTimeoutMs: 25 });
+  await log.load(); log.append(operation());
+  const pending = log.flush();
+  await new Promise(resolve => setImmediate(resolve));
+  t.mock.timers.tick(25); assert.equal(await pending, false);
+  log.append(operation({ at: 2000 })); log.start();
+  assert.equal(await log.flush(), false); assert.equal(calls, 1, '底层在途时禁止并发重写');
+  rejectWrite(Error('PRIVATE_HOST_MESSAGE'));
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(await log.flush(), false); assert.equal(await log.stop(), false);
+  assert.equal(calls, 1); assert.equal(log.status().reason, 'write_timeout');
+  assert.doesNotMatch(JSON.stringify(log.status()) + JSON.stringify(log.records()), /PRIVATE_HOST_MESSAGE/);
+});
+
+test('stop follow-up flush has its own bounded wait without waiting on itself', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const releases = [];
+  const log = createTimingLog({ fs: { readText: async () => '', writeText: () => new Promise(resolve => releases.push(resolve)) },
+    flushMs: 0, writeTimeoutMs: 40 });
+  await log.load(); log.append(operation());
+  const pending = log.flush();
+  await new Promise(resolve => setImmediate(resolve));
+  log.append(operation({ at: 2000 }));
+  const stopped = log.stop(); releases.shift()();
+  assert.equal(await pending, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(releases.length, 1, '成功在途写完成后补刷一次');
+  t.mock.timers.tick(40); assert.equal(await stopped, false);
+  assert.equal(log.status().reason, 'write_timeout');
+  releases.shift()(); await new Promise(resolve => setImmediate(resolve));
+  assert.equal(releases.length, 0); assert.equal(await log.stop(), false);
 });

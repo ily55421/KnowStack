@@ -133,3 +133,86 @@ test('a hung host call times out instead of wedging the panel forever', async t 
   // 旧行为：invoke 永不返回会让 context.ready() 永不结束，编辑器永久停在 busy。
   await assert.rejects(client.context.ready(),error=>['HOST_TIMEOUT','PANEL_CONTEXT_UNAVAILABLE','PANEL_CONTEXT_CHANGING'].includes(error?.code||error?.message));
 });
+
+const tick=()=>new Promise(resolve=>setImmediate(resolve));
+async function lifecycleRig(t) {
+  const {createViewClient}=await modulePromise;
+  const events=new Map(),visibleEvents=new Map(),focusEvents=new Map(),timers=new Map(),calls=[];
+  let active={sessionId:'a',projectPath:'D:/A'},serial=0;
+  const doc={hidden:false,addEventListener:(name,fn)=>visibleEvents.set(name,fn),removeEventListener:name=>visibleEvents.delete(name),
+    defaultView:{addEventListener:(name,fn)=>focusEvents.set(name,fn),removeEventListener:name=>focusEvents.delete(name)}};
+  const client=createViewClient({on(name,fn){assert.equal(name,'session:activated');events.set(name,fn);return()=>events.delete(name);},
+    async invoke(channel,args){calls.push({channel,args});
+      if(channel==='memory.context')return{...active};
+      if(channel==='memory.mode')return{autoSave:true};
+      if(channel==='memory.editor')return{status:'read',project:{key:active.sessionId,path:active.projectPath.toLowerCase()},readToken:'token',entries:[{id:'one',title:'规则',content:'正文'}]};
+      throw Error('unexpected channel');
+    }},{document:doc,now:()=>1000,schedule(fn,ms){const id=++serial;timers.set(id,{fn,ms});return id;},unschedule:id=>timers.delete(id)});
+  t.after(()=>client.stop());await client.refresh();
+  return{client,doc,events,visibleEvents,focusEvents,timers,calls,setActive:value=>{active=value;},
+    visibility(hidden){doc.hidden=hidden;visibleEvents.get('visibilitychange')?.();},
+    activate(value){active=value;events.get('session:activated')?.(value);}};
+}
+
+test('文档隐藏释放兜底定时器，恢复时立刻核对身份并忽略已清理回调', async t => {
+  const r=await lifecycleRig(t);assert.equal([...r.timers.values()][0].ms,15000);
+  const oldTick=[...r.timers.values()][0].fn;r.visibility(true);assert.equal(r.timers.size,0);
+  const before=r.calls.length;oldTick();await tick();assert.equal(r.calls.length,before);
+  r.setActive({sessionId:'b',projectPath:'D:/B'});r.visibility(false);
+  assert.equal(r.calls.at(-1).channel,'memory.context','恢复可见立即调用，不等待定时器');
+  await tick();assert.equal(r.client.context.get().sessionId,'b');assert.equal(r.timers.size,1);
+  r.client.stop();assert.equal(r.timers.size,0);assert.equal(r.events.size,0);assert.equal(r.visibleEvents.size,0);assert.equal(r.focusEvents.size,0);
+  oldTick();await tick();assert.equal(r.calls.at(-1).channel,'memory.mode');
+});
+
+test('记忆子页隐藏降低频率但保留身份核验，漏掉激活事件也能恢复', async t => {
+  const r=await lifecycleRig(t);r.client.setActive(false);assert.equal([...r.timers.values()][0].ms,60000);
+  r.setActive({sessionId:'b',projectPath:'D:/B'});[...r.timers.values()][0].fn();await tick();
+  assert.equal(r.client.context.get().sessionId,'b');
+  r.calls.length=0;r.client.setActive(true);assert.equal(r.calls[0].channel,'memory.context');assert.equal([...r.timers.values()][0].ms,15000);
+  await tick();
+});
+
+test('激活检查完成后 context.ready 复用同次身份结果，mode 仍在后台执行', async t => {
+  const r=await lifecycleRig(t);r.calls.length=0;r.activate({sessionId:'b',projectPath:'D:/B'});
+  assert.equal(r.calls.filter(call=>call.channel==='memory.context').length,1);
+  await tick();assert.equal((await r.client.context.ready()).sessionId,'b');
+  assert.equal(r.calls.filter(call=>call.channel==='memory.context').length,1);
+  r.activate({sessionId:'b',projectPath:'D:/B',activeTurn:'next'});await tick();
+  assert.equal(r.calls.filter(call=>call.channel==='memory.context').length,1,'轮次变化不产生身份轮询');
+});
+
+test('同窗口写后提示合并刷新，干净列表重读、脏草稿保留并锁定', async t => {
+  const r=await lifecycleRig(t),{notifyRendererChange}=await modulePromise;
+  const {createMemoryEditor}=await import('../renderer/memory-editor.mjs');
+  const editor=createMemoryEditor(r.client.access,{context:r.client.context});t.after(()=>editor.stop());await editor.load();await r.client.refresh();r.calls.length=0;
+  for(let i=0;i<5;i++)notifyRendererChange({kind:i%2?'settings':'memory',sessionId:'a'});
+  await tick();
+  assert.equal(r.calls.filter(call=>call.channel==='memory.context').length,1);
+  assert.equal(r.calls.filter(call=>call.channel==='memory.mode').length,1);
+  assert.equal(r.calls.filter(call=>call.channel==='memory.editor').length,1);assert.equal(editor.getState().loaded,true);
+  editor.update('one','content','必须保留的草稿');r.calls.length=0;
+  notifyRendererChange({kind:'memory',sessionId:'other'});await tick();assert.equal(r.calls.length,0,'其他会话提示不影响当前草稿');
+  notifyRendererChange({kind:'memory',sessionId:'a'});notifyRendererChange({kind:'memory',sessionId:'a'});await tick();
+  assert.equal(editor.getState().entries[0].content,'必须保留的草稿');assert.equal(editor.getState().needsRefresh,true);
+  assert.equal(r.calls.filter(call=>call.channel==='memory.editor').length,0);await editor.save();assert.ok(!r.calls.some(call=>call.args?.action==='save'));
+});
+
+test('显式刷新不复用返回页面时已经捕获旧项目的后台查询', async t => {
+  const {createViewClient}=await modulePromise;
+  let active={sessionId:'a',projectPath:'D:/A'}, hold=false, release, captured;
+  const client=createViewClient({invoke(channel){
+    if(channel==='memory.context'){
+      if(!active)throw Error('NO_PANEL_PROJECT');
+      const value={...active};
+      if(hold){hold=false;return new Promise(resolve=>{captured=true;release=()=>resolve(value);});}
+      return Promise.resolve(value);
+    }
+    return Promise.resolve({autoSave:true});
+  }},{schedule:()=>0,unschedule(){}});
+  t.after(()=>{release?.();client.stop();});
+  await client.refresh();client.setActive(false);hold=true;client.setActive(true);assert.ok(captured);
+  active=null;await client.refresh();assert.throws(()=>client.context.get(),/NO_PANEL_PROJECT/);
+  release();await new Promise(resolve=>setImmediate(resolve));
+  assert.throws(()=>client.context.get(),/NO_PANEL_PROJECT/);assert.equal(client.modes.getState().loaded,false);
+});

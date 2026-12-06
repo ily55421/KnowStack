@@ -35,13 +35,18 @@ function validateSearch(query, limit = DEFAULT_LIMIT) {
   return { query: normalizedQuery, terms, limit };
 }
 const compareText = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const preparedSnapshots = new WeakMap();
+function preparedEntries(entries) {
+  if (Object.isFrozen(entries) && preparedSnapshots.has(entries)) return preparedSnapshots.get(entries);
+  const prepared = entries.map(entry => ({ entry, title: normalize(entry.title), content: normalize(entry.content), idKey: normalize(entry.id) }));
+  if (Object.isFrozen(entries)) preparedSnapshots.set(entries, prepared);
+  return prepared;
+}
 function searchEntries(entries, query, limit = DEFAULT_LIMIT) {
   const validated = validateSearch(query, limit);
   const { query: normalizedQuery, terms } = validated;
   const hits = [];
-  for (const entry of entries) {
-    const title = normalize(entry.title);
-    const content = normalize(entry.content);
+  for (const { entry, title, content, idKey } of preparedEntries(entries)) {
     const titleTerms = terms.filter(term => title.includes(term));
     const contentTerms = terms.filter(term => content.includes(term));
     if (!titleTerms.length && !contentTerms.length) continue;
@@ -53,7 +58,7 @@ function searchEntries(entries, query, limit = DEFAULT_LIMIT) {
     if (!relevant) continue;
     const score = (title.includes(normalizedQuery) ? 100 : 0) + (content.includes(normalizedQuery) ? 35 : 0)
       + titleTerms.length * 10 + contentTerms.length * 2 + coverage * 10;
-    hits.push({ entry, score, titleKey: title, idKey: normalize(entry.id),
+    hits.push({ entry, score, titleKey: title, idKey,
       matchedFields: [...(titleTerms.length ? ['title'] : []), ...(contentTerms.length ? ['content'] : [])] });
   }
   hits.sort((a, b) => b.score - a.score || compareText(a.titleKey, b.titleKey) || compareText(a.idKey, b.idKey));
